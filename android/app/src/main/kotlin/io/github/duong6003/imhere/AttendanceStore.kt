@@ -118,7 +118,8 @@ internal class AttendanceStore(
         val name = "$stem.jpg"
         val videoName = video?.let { "$stem.mp4" }
         val secondaryName = secondary?.let { "$stem-pip.jpg" }
-        check((layout.corner != null) == (secondary != null))
+        check(layout.hasSeparatePhoto == (secondary != null))
+        check(!layout.compositeVideo || video != null && layout.corner != null)
         val entry = when (kind) {
             PhotoKind.checkIn -> {
                 check(state.canHoldToCheckIn)
@@ -150,7 +151,8 @@ internal class AttendanceStore(
     ): AttendanceData =
         synchronized(lock) {
             target.checkDay(now())
-            check((layout.corner != null) == (secondary != null))
+            check(layout.hasSeparatePhoto == (secondary != null))
+            check(!layout.compositeVideo || video != null && layout.corner != null)
             if (target.retake) {
                 val data = read()
                 val photo = retakePath(data, target.day, target.kind)

@@ -77,7 +77,7 @@ internal class AttendanceViewModel(
     var reviewWarning by mutableStateOf(false)
         private set
     fun reviewSecondary(target: CaptureTarget): File? =
-        secondaryDraft(target).takeIf { reviewLayout.corner != null }
+        secondaryDraft(target).takeIf { reviewLayout.hasSeparatePhoto }
 
     private val cameraPreferences = application.getSharedPreferences("camera", 0)
     var preferredCameraMode: CameraCaptureMode?
@@ -232,14 +232,14 @@ internal class AttendanceViewModel(
         }
     }
 
-    fun receiveVideo(raw: File, facing: CameraFacing) {
+    fun receiveVideo(raw: File, layout: CaptureLayout) {
         val target = capture
         val shot = beginPhoto()
         if (target == null || shot == null) {
             raw.delete()
             return
         }
-        receiveMedia(target, shot, CaptureLayout(facing)) { file, compact ->
+        receiveMedia(target, shot, layout) { file, compact ->
             val video = videoDraft(target)
             try {
                 val clip = SelfieVideo.read(raw)
@@ -269,7 +269,7 @@ internal class AttendanceViewModel(
                 val result = runCatching {
                     drafts.mkdirs()
                     layoutDraft(target).writeAtomically { output ->
-                        output.write("${layout.primary.name}\n${layout.corner?.name.orEmpty()}".encodeToByteArray())
+                        output.write("${layout.primary.name}\n${layout.corner?.name.orEmpty()}\n${layout.compositeVideo}".encodeToByteArray())
                     }
                     write(file, compact)
                 }
@@ -440,8 +440,11 @@ internal class AttendanceViewModel(
         if (!file.isFile) return CaptureLayout()
         val lines = file.readLines()
         val primary = CameraFacing.entries.firstOrNull { it.name == lines.firstOrNull() } ?: CameraFacing.front
-        val corner = PiPCorner.entries.firstOrNull { it.name == lines.getOrNull(1) && secondaryDraft(target).isFile }
-        return CaptureLayout(primary, corner)
+        val composite = lines.getOrNull(2) == "true" && videoDraft(target).isFile
+        val corner = PiPCorner.entries.firstOrNull {
+            it.name == lines.getOrNull(1) && (composite || secondaryDraft(target).isFile)
+        }
+        return CaptureLayout(primary, corner, composite && corner != null)
     }
 
     private fun videoDraft(target: CaptureTarget) = File(drafts, "${target.id}.mp4")

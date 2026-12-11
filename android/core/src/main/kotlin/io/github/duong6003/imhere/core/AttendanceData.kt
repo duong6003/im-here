@@ -97,9 +97,17 @@ data class CheckIn(
     fun secondaryFile(kind: PhotoKind) =
         if (kind == PhotoKind.checkIn) secondaryPhotoFile else checkOut?.secondaryPhotoFile
 
+    fun isCompositeVideo(kind: PhotoKind): Boolean {
+        val video = if (kind == PhotoKind.checkIn) videoFile else checkOut?.videoFile
+        return video != null && mode(kind) == CameraCaptureMode.dual && secondaryFile(kind) == null
+    }
+
     fun cameraAccessibilitySuffix(kind: PhotoKind): String = when {
-        mode(kind) == CameraCaptureMode.dual -> ", ảnh cả hai camera" +
-            if (facing(kind) == CameraFacing.back) ", ảnh chính camera sau" else ""
+        mode(kind) == CameraCaptureMode.dual -> if (isCompositeVideo(kind)) {
+            ", video cả hai camera" + if (facing(kind) == CameraFacing.back) ", góc chính camera sau" else ""
+        } else {
+            ", ảnh cả hai camera" + if (facing(kind) == CameraFacing.back) ", ảnh chính camera sau" else ""
+        }
         isBackCameraOnly -> ", chỉ camera sau"
         else -> ""
     }

@@ -97,6 +97,40 @@ final class ImHereUITests: XCTestCase {
     }
 
     @MainActor
+    func testDualVideoReviewAndSave() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demoData", "YES", "-skyHour", "8", "-tab", "0"]
+        let captureURL = try XCTUnwrap(URL(string: "imin://capture"))
+        app.launch()
+        app.open(captureURL)
+
+        let mode = app.buttons["selfie.cameraMode"]
+        XCTAssertTrue(mode.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        for _ in 0..<2 where mode.label != "Chế độ camera: Cả hai" { mode.tap() }
+        XCTAssertEqual(mode.label, "Chế độ camera: Cả hai")
+        let shutter = app.buttons["selfie.shutter"]
+        XCTAssertTrue(shutter.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        shutter.press(forDuration: 1.35)
+
+        let confirm = app.buttons["selfie.confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 12))
+        XCTAssertTrue(confirm.label.hasPrefix("Dùng video"))
+        let review = app.descendants(matching: .any)["selfie.review"]
+        XCTAssertTrue(review.label.hasPrefix("Xem trước video cả hai camera"))
+        XCTAssertFalse(app.buttons["video.sound"].exists)
+        confirm.tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 12))
+        let saved = app.buttons.matching(NSPredicate(
+            format: "label CONTAINS %@", "video cả hai camera"
+        )).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+
+        app.open(captureURL)
+        XCTAssertTrue(mode.wait(for: \.label, toEqual: "Chế độ camera: Cả hai", timeout: 5))
+        mode.tap()
+    }
+
+    @MainActor
     func testSelfiePhotoRetakeAndConfirmFromDeepLink() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-demoData", "YES", "-skyHour", "8", "-tab", "0"]

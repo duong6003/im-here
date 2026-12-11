@@ -17,6 +17,7 @@ All notable changes to imin are documented here. This project follows [Keep a Ch
 - Show and dismiss the Android Today care prompt for the most recent workday.
 - Add the fingerprint sunrise adaptive icon on Android, including themed icon support.
 - Optional microphone audio for check-in and check-out videos on iOS and Android. The microphone starts off for each camera opening. Review and saved-video playback start muted and offer a sound control when the clip has audio.
+- Record both cameras into one picture-in-picture clip on supported devices, using the primary camera and inset position selected before recording. Android devices with sequential-only photo capture can record from the front camera.
 
 ### Changed
 

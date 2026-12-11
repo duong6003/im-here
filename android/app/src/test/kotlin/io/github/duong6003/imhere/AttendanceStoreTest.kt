@@ -384,6 +384,24 @@ class AttendanceStoreTest {
     }
 
     @Test
+    fun `composite clip keeps the dual layout with just one poster and video`() {
+        val day = "2026-12-10"
+        val store = AttendanceStore(directory)
+        val video = File(directory, "composite.mp4").apply { writeText("composited frames") }
+        val data = store.record(PhotoKind.checkIn, arrival, zone, video = video,
+            layout = CaptureLayout(CameraFacing.back, PiPCorner.bottomTrailing, compositeVideo = true),
+        ) { output, _ -> output.write(1) }
+        val saved = store.read().checkins.getValue(day)
+        assertEquals(data.checkins.getValue(day), saved)
+        assertEquals(CameraCaptureMode.dual, saved.cameraMode)
+        assertEquals(CameraFacing.back, saved.primaryCamera)
+        assertEquals(PiPCorner.bottomTrailing, saved.pipCorner)
+        assertNull(saved.secondaryPhotoFile)
+        assertFalse(saved.isBackCameraOnly)
+        assertEquals("composited frames", store.photo("$day.mp4")?.readText())
+    }
+
+    @Test
     fun `expiry deletes both dual photos and keeps the attendance metadata`() {
         val day = "2026-12-10"
         val store = AttendanceStore(directory)

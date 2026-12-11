@@ -136,7 +136,8 @@ struct SelfieReviewPanel: View {
     private var accessibilityLabel: String {
         if let video = review.video {
             let sound = video.hasAudio ? "có âm thanh" : "không tiếng"
-            return "Xem trước video \(review.stamp.spokenMilestone), dài \(video.durationText) giây, \(sound)"
+            let camera = review.photo.isCompositeVideo ? " cả hai camera" : ""
+            return "Xem trước video\(camera) \(review.stamp.spokenMilestone), dài \(video.durationText) giây, \(sound)"
         }
         if review.photo.secondary != nil {
             return "Xem trước ảnh cả hai camera \(review.stamp.spokenMilestone), ảnh chính \(review.photo.primaryCamera.label.lowercased())"

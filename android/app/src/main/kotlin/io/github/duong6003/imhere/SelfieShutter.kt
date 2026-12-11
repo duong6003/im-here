@@ -53,6 +53,7 @@ internal fun SelfieShutter(
     busy: Boolean,
     recording: Boolean,
     dual: Boolean,
+    recordsDualVideo: Boolean,
     includesAudio: Boolean,
     elapsedMs: () -> Long,
     onTap: () -> Unit,
@@ -85,7 +86,11 @@ internal fun SelfieShutter(
                 contentDescription = label
                 if (canCapture || recording) onClick { activate() } else disabled()
                 if (canCapture) {
-                    val camera = if (dual) " camera trước" else ""
+                    val camera = when {
+                        recordsDualVideo -> " cả hai camera"
+                        dual -> " camera trước"
+                        else -> ""
+                    }
                     val sound = if (includesAudio) "có tiếng" else "không tiếng"
                     customActions = listOf(CustomAccessibilityAction("Quay video$camera $sound tối đa 5 giây") { start(true) })
                 }

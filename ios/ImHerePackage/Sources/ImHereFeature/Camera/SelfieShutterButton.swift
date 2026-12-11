@@ -44,7 +44,7 @@ struct SelfieShutterButton: UIViewRepresentable {
             button.accessibilityHint = "Chạm để dừng sớm"
         } else {
             let subject = isDual ? "chụp trước và sau" : "chụp ảnh"
-            let camera = isDual ? " camera trước" : ""
+            let camera = isDual ? " cả hai camera" : ""
             let sound = includesAudio ? "có tiếng" : "không tiếng"
             button.accessibilityHint = "Chạm để \(subject), hoặc giữ tối đa \(secondsLimit) giây để quay video\(camera) \(sound)"
         }

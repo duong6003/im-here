@@ -7,7 +7,9 @@ import io.github.duong6003.imhere.core.PiPCorner
 internal data class CaptureLayout(
     val primary: CameraFacing = CameraFacing.front,
     val corner: PiPCorner? = null,
+    val compositeVideo: Boolean = false,
 ) {
+    val hasSeparatePhoto get() = corner != null && !compositeVideo
     val mode get() = when {
         corner != null -> CameraCaptureMode.dual
         primary == CameraFacing.back -> CameraCaptureMode.back

@@ -260,7 +260,8 @@ struct DayDetail: View {
         let isVideoActive = isTop && isVisible && !showsRetakeCamera && scenePhase == .active
         let hasPiP = store.secondaryPhotoURL(for: dayKey, kind: kind) != nil
         let swapped = hasPiP && swappedPhotos.contains(kind)
-        let isBack = displayedFacing(kind, checkIn: checkIn) == .back
+        let compositeVideo = videoURL != nil && checkIn.mode(for: kind) == .dual && !hasPiP
+        let isBack = !compositeVideo && displayedFacing(kind, checkIn: checkIn) == .back
 
         return Color.clear
             .overlay {

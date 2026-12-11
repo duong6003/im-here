@@ -152,6 +152,10 @@ public struct CheckIn: Codable, Equatable, Sendable {
 
     func cameraAccessibilitySuffix(for kind: PhotoKind) -> String {
         if mode(for: kind) == .dual {
+            let video = kind == .checkIn ? videoFile : checkOut?.videoFile
+            if video != nil && secondaryFile(for: kind) == nil {
+                return facing(for: kind) == .back ? ", video cả hai camera, góc chính camera sau" : ", video cả hai camera"
+            }
             return facing(for: kind) == .back ? ", ảnh cả hai camera, ảnh chính camera sau" : ", ảnh cả hai camera"
         }
         return isBackCameraOnly ? ", chỉ camera sau" : ""

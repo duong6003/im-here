@@ -7,9 +7,10 @@ struct CapturedPhoto: Sendable {
     var secondary: UIImage?
     var primaryCamera: CameraFacing = .front
     var corner: PiPCorner = .topLeading
+    var isCompositeVideo = false
 
     var mode: CameraCaptureMode {
-        if secondary != nil { return .dual }
+        if secondary != nil || isCompositeVideo { return .dual }
         return primaryCamera == .back ? .back : .front
     }
 }

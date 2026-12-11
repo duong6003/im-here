@@ -175,6 +175,7 @@ internal fun SelfieScreen(
     var forcedFacing by remember { mutableStateOf<CameraFacing?>(null) }
     var videoOnly by remember { mutableStateOf(false) }
     var parallelAvailable by remember { mutableStateOf(true) }
+    var dualVideoUnavailable by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
     var previewSnapshot by remember { mutableStateOf<(() -> Bitmap?)?>(null) }
     var outgoingPreview by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -183,6 +184,8 @@ internal fun SelfieScreen(
     val dual = mode == CameraCaptureMode.dual
     val main = forcedFacing ?: primary
     val concurrent = dual && parallelAvailable && forcedFacing == null
+    val canComposeVideo = dual && parallelAvailable && !dualVideoUnavailable
+    val composedCorner = corner.takeIf { videoOnly && concurrent }
     var announcement by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(announcement) {
         if (announcement != null) {
@@ -426,9 +429,15 @@ internal fun SelfieScreen(
     }
 
     fun stopRecording() {
-        pendingRecording?.cancel()
+        val pending = pendingRecording
+        pending?.cancel()
         pendingRecording = null
-        val current = recording ?: return
+        val current = recording ?: run {
+            if (pending != null && activeNow && !discardRecording) {
+                announcement = "Giữ nút đến khi bắt đầu quay"
+            }
+            return
+        }
         if (stopping) return
         stopping = true
         current.stop()
@@ -465,10 +474,12 @@ internal fun SelfieScreen(
                         if (discardRecording || !activeNow || attendance.capture?.id != target.id) {
                             raw.delete()
                         } else when (outcome) {
-                            RecordingOutcome.Video -> attendance.receiveVideo(raw, cases.videoFacing)
+                            RecordingOutcome.Video -> attendance.receiveVideo(
+                                raw, CaptureLayout(cases.videoFacing, cases.composedCorner, cases.composedCorner != null),
+                            )
                             RecordingOutcome.Photo -> {
                                 raw.delete()
-                                if (forcedFacing == null) takePhoto()
+                                if (!videoOnly && forcedFacing == null) takePhoto()
                             }
                             RecordingOutcome.Retry -> {
                                 raw.delete()
@@ -476,7 +487,7 @@ internal fun SelfieScreen(
                                 attendance.reportError("Không quay được video. Thử lại nhé.")
                             }
                         }
-                        if (forcedFacing != null) switchLens(null)
+                        if (videoOnly || forcedFacing != null) switchLens(null)
                     }
                 }
             }
@@ -494,19 +505,34 @@ internal fun SelfieScreen(
     fun startRecording(free: Boolean): Boolean {
         if (!captureReady || !hasPermission()) return false
         val useCases = latestCapture ?: return false
-        val facing = if (dual) CameraFacing.front else primary
+        val compose = canComposeVideo
+        val facing = if (dual && !compose) CameraFacing.front else primary
         val includeAudio = microphoneEnabled
-        if (useCases.videoFacing == facing && useCases.video != null) return recordVideo(useCases, free, includeAudio)
+        if (!compose && useCases.videoFacing == facing && useCases.video != null) {
+            return recordVideo(useCases, free, includeAudio)
+        }
         handsFree = free
-        switchLens(facing)
+        startedAt = 0
+        elapsedMs = 0
+        if (!compose) switchLens(facing)
         videoOnly = true
         capture = null
         status = CameraStatus.loading
         pendingRecording = scope.launch {
             try {
-                val camera = awaitCamera(facing)
+                val camera = withTimeoutOrNull(5_000) {
+                    snapshotFlow { capture to status }.first { (cases, next) ->
+                        (cases?.video != null && (cases.composedCorner != null) == compose) ||
+                            next == CameraStatus.unavailable || next == CameraStatus.restricted || next == CameraStatus.noCamera
+                    }.first
+                }
                 if (camera?.video == null) {
-                    attendance.reportError("Không quay được video. Thử lại nhé.")
+                    if (compose && status != CameraStatus.restricted) {
+                        dualVideoUnavailable = true
+                        attendance.reportError("Không mở được chế độ quay hai camera. Lần quay tiếp theo sẽ dùng camera trước.")
+                    } else {
+                        attendance.reportError("Không quay được video. Thử lại nhé.")
+                    }
                 } else {
                     recordVideo(camera, free, includeAudio)
                 }
@@ -631,7 +657,7 @@ internal fun SelfieScreen(
                                 val label = if (video != null) "video" else "ảnh"
                                 Box(Modifier.fillMaxSize().semantics(mergeDescendants = true) {
                                     contentDescription = "Xem trước $label ${tag.lowercase()} lúc $clock" +
-                                        (if (layout.corner != null) ", ảnh cả hai camera" else "") +
+                                        (if (layout.corner != null) ", $label cả hai camera" else "") +
                                         (if (layout.corner != null || layout.primary == CameraFacing.back) ", ảnh chính ${layout.primary.label.lowercase()}" else "")
                                     liveRegion = LiveRegionMode.Polite
                                 }) {
@@ -663,13 +689,22 @@ internal fun SelfieScreen(
                             !allowed -> CircularProgressIndicator()
                             else -> {
                                 key(retry) {
-                                    SelfieCamera(if (dual && recordingUi) CameraFacing.front else main, concurrent,
+                                    SelfieCamera(main, concurrent,
                                         allowVideo = !(takingPhoto && forcedFacing == CameraFacing.back),
                                         videoOnly = videoOnly,
+                                        composedCorner = composedCorner,
                                         focusEnabled = !cameraBusy && !dragging,
-                                        description = if (dual) "Khung ngắm cả hai camera, ảnh chính là ${primary.label.lowercase()}" +
+                                        description = if (dual && (!recordingUi || composedCorner != null)) "Khung ngắm cả hai camera, ảnh chính là ${primary.label.lowercase()}" +
                                             if (recordingUi) ", đang ghi hình" else "" else "Khung ngắm ${main.label.lowercase()}",
-                                        onConcurrentUnavailable = { parallelAvailable = false; capture = null; status = CameraStatus.loading },
+                                        onConcurrentUnavailable = {
+                                            capture = null
+                                            if (composedCorner != null) {
+                                                status = CameraStatus.unavailable
+                                            } else {
+                                                parallelAvailable = false
+                                                status = CameraStatus.loading
+                                            }
+                                        },
                                         onStatus = { next, useCase -> status = next; capture = useCase },
                                         onSnapshot = { previewSnapshot = it },
                                     ) { preview ->
@@ -681,7 +716,7 @@ internal fun SelfieScreen(
                                                 .then(if (reduced) Modifier else Modifier.blur(2.dp)), contentScale = ContentScale.Crop)
                                         }
                                         if (frozen != null) PiPImage(frozen)
-                                        if (dual && !recordingUi) {
+                                        if (dual && !videoOnly && !recordingUi) {
                                             val locked = cameraBusy || saving || !active
                                             CameraPiP(corner, PiPSurface.Finder,
                                                 description = "Ô nhỏ: ${primary.other.label}, góc ${corner.spoken}",
@@ -702,9 +737,6 @@ internal fun SelfieScreen(
                                                     }
                                                 }
                                             }
-                                        } else {
-                                            // Keep the second surface attached while the concurrent front recorder runs.
-                                            if (preview != null) Box(Modifier.size(1.dp).alpha(0f)) { preview() }
                                         }
                                     }
                                 }
@@ -760,10 +792,13 @@ internal fun SelfieScreen(
                         Text(
                             when {
                                 captureError -> "Không lưu được ảnh hoặc video. Thử lại nhé."
-                                pendingRecording != null -> "Đang mở ${(forcedFacing ?: main).label.lowercase()}…"
+                                pendingRecording != null && composedCorner != null -> "Giữ nút · Đang mở hai camera…"
+                                pendingRecording != null -> "Đang mở ${main.label.lowercase()}…"
+                                recordingUi && startedAt == 0L -> "Đang chuẩn bị quay…"
                                 recordingUi && handsFree -> "Chạm nút dừng để kết thúc sớm"
                                 recordingUi -> "Thả tay để dừng"
                                 dragging -> "Thả tay để hít vào góc gần nhất"
+                                canComposeVideo -> "Chạm chụp · Giữ quay cả hai camera"
                                 dual -> "Chạm chụp cả hai · Giữ quay cam trước"
                                 else -> "Chạm chụp · Giữ quay 5 giây"
                             },
@@ -774,7 +809,7 @@ internal fun SelfieScreen(
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             SelfieShutter(
                                 canCapture, takingPhoto || stopping, recordingUi,
-                                dual = dual, includesAudio = microphoneEnabled,
+                                dual = dual, recordsDualVideo = canComposeVideo, includesAudio = microphoneEnabled,
                                 elapsedMs = { elapsedMs }, onTap = { takePhoto() },
                                 onStart = { startRecording(it) }, onStop = { stopRecording() },
                             )

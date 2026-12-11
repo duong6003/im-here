@@ -11,6 +11,7 @@ import android.view.View
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
+import androidx.camera.core.CompositionSettings
 import androidx.camera.core.ConcurrentCamera
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
@@ -19,6 +20,7 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.MirrorMode
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -52,6 +54,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -63,6 +66,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.duong6003.imhere.ui.Motion
 import io.github.duong6003.imhere.ui.LocalReduceMotion
 import io.github.duong6003.imhere.core.CameraFacing
+import io.github.duong6003.imhere.core.PiPCorner
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +79,7 @@ internal data class SelfieUseCases(
     val cameras: Map<CameraFacing, ImageCapture>,
     val video: VideoCapture<Recorder>?,
     val videoFacing: CameraFacing,
+    val composedCorner: PiPCorner? = null,
 )
 
 private val CameraFacing.selector
@@ -86,6 +91,7 @@ internal fun SelfieCamera(
     concurrent: Boolean,
     allowVideo: Boolean,
     videoOnly: Boolean,
+    composedCorner: PiPCorner?,
     focusEnabled: Boolean,
     description: String,
     onConcurrentUnavailable: () -> Unit,
@@ -99,7 +105,8 @@ internal fun SelfieCamera(
     val report by rememberUpdatedState(onStatus)
     val fallback by rememberUpdatedState(onConcurrentUnavailable)
     val canFocus by rememberUpdatedState(focusEnabled)
-    val lenses = if (concurrent) CameraFacing.entries else listOf(main)
+    val lenses = if (concurrent && composedCorner == null) CameraFacing.entries else listOf(main)
+    val pipInset = with(LocalDensity.current) { PiPSurface.Finder.inset.dp.toPx() }
     val views = remember(context, lenses) {
         lenses.associateWith {
             PreviewView(context).apply {
@@ -166,13 +173,13 @@ internal fun SelfieCamera(
             delay(3_500)
             fallback()
         }
-        DisposableEffect(views, owner, allowVideo, videoOnly) {
+        DisposableEffect(views, owner, allowVideo, videoOnly, composedCorner) {
             report(CameraStatus.loading, null)
             val executor = ContextCompat.getMainExecutor(context)
             val future = ProcessCameraProvider.getInstance(context)
             var provider: ProcessCameraProvider? = null
             var disposed = false
-            val captures = lenses.associateWith {
+            val captures = if (videoOnly) emptyMap() else lenses.associateWith {
                 ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                     .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(
@@ -181,14 +188,21 @@ internal fun SelfieCamera(
                     .build()
             }
             val previews = views.mapValues { (_, view) ->
-                Preview.Builder().build().apply { surfaceProvider = view.surfaceProvider }
+                Preview.Builder().apply {
+                    if (composedCorner != null) setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                            .build(),
+                    )
+                }.build().apply { surfaceProvider = view.surfaceProvider }
             }
+            val quality = if (composedCorner != null) Quality.HD else Quality.FHD
             val recorder = Recorder.Builder().setQualitySelector(
-                QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)),
+                QualitySelector.from(quality, FallbackStrategy.lowerQualityOrHigherThan(quality)),
             ).build()
             val video = VideoCapture.Builder(recorder).setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY).build()
-            val videoFacing = if (concurrent) CameraFacing.front else main
-            var recordingSupported = allowVideo
+            val videoFacing = main
+            var recordingSupported = allowVideo && (!concurrent || composedCorner != null)
             val displays = context.getSystemService(DisplayManager::class.java)
             val rotationListener = object : DisplayManager.DisplayListener {
                 override fun onDisplayAdded(displayId: Int) = Unit
@@ -208,7 +222,10 @@ internal fun SelfieCamera(
                     error?.code == CameraState.ERROR_CAMERA_DISABLED -> report(CameraStatus.restricted, null)
                     error != null && concurrent && !streaming -> fallback()
                     error != null -> report(CameraStatus.unavailable, null)
-                    streaming -> report(CameraStatus.ready, SelfieUseCases(captures, video.takeIf { recordingSupported }, videoFacing))
+                    streaming -> report(
+                        CameraStatus.ready,
+                        SelfieUseCases(captures, video.takeIf { recordingSupported }, videoFacing, composedCorner),
+                    )
                     else -> report(CameraStatus.loading, null)
                 }
             }
@@ -244,10 +261,28 @@ internal fun SelfieCamera(
                     }
                     fun bind(): Map<CameraFacing, Camera> {
                         if (pair == null) return mapOf(main to current.bindToLifecycle(owner, main.selector, group(main)))
-                        val configs = lenses.map { lens ->
+                        fun selector(lens: CameraFacing): CameraSelector {
                             val facing = if (lens == CameraFacing.front) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
-                            val selector = pair.first { it.lensFacing == facing }.cameraSelector
-                            ConcurrentCamera.SingleCameraConfig(selector, group(lens), owner)
+                            return pair.first { it.lensFacing == facing }.cameraSelector
+                        }
+                        if (composedCorner != null) {
+                            val view = views.getValue(main)
+                            val shared = group(main)
+                            val fraction = PiPSurface.Finder.fraction
+                            val x = (1f - fraction - 2 * pipInset / view.width.coerceAtLeast(1)).coerceAtLeast(0f)
+                            val y = (1f - fraction - 2 * pipInset / view.height.coerceAtLeast(1)).coerceAtLeast(0f)
+                            val inset = CompositionSettings.Builder()
+                                .setScale(fraction, fraction)
+                                .setOffset(if (composedCorner.isTrailing) x else -x, if (composedCorner.isBottom) -y else y)
+                                .build()
+                            val result = current.bindToLifecycle(listOf(
+                                ConcurrentCamera.SingleCameraConfig(selector(main), shared, CompositionSettings.DEFAULT, owner),
+                                ConcurrentCamera.SingleCameraConfig(selector(main.other), shared, inset, owner),
+                            ))
+                            return mapOf(main to result.cameras.single())
+                        }
+                        val configs = lenses.map { lens ->
+                            ConcurrentCamera.SingleCameraConfig(selector(lens), group(lens), owner)
                         }
                         return current.bindToLifecycle(configs).cameras.associateBy {
                             if (it.cameraInfo.lensFacing == CameraSelector.LENS_FACING_FRONT) CameraFacing.front else CameraFacing.back

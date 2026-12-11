@@ -215,7 +215,7 @@ internal fun DayDetailScreen(
                         val original = entry.facing(kind)
                         val inverted = kind in swapped && base != null && pip != null
                         return DetailMedia(if (inverted) pip else base, if (inverted) base else pip,
-                            if (inverted) original.other else original, entry.corner(kind))
+                            if (inverted) original.other else original, entry.corner(kind), entry.isCompositeVideo(kind))
                     }
                     DetailPhotoStack(day, showingOut, hasTwoPhotos,
                         media(PhotoKind.checkIn, arrivalImage, arrivalPiP),
@@ -280,6 +280,7 @@ private data class DetailMedia(
     val pip: ImageBitmap?,
     val facing: CameraFacing,
     val corner: PiPCorner,
+    val compositeVideo: Boolean,
 )
 
 @Composable
@@ -366,8 +367,8 @@ private fun DetailPhotoStack(
     Box(modifier.photoBounds(day, selfieShape).then(gesture).semantics(mergeDescendants = true) {
         val index = if (!hasTwoPhotos) "" else if (showingOut) " 2 trên 2" else " 1 trên 2"
         contentDescription = (if (video == null) "Ảnh" else "Video") + index +
-            (if (hasPiP) ", cả hai camera" else "") +
-            ", ảnh chính ${viewed.facing.label.lowercase()}"
+            (if (hasPiP || viewed.compositeVideo) ", cả hai camera" else "") +
+            ", góc chính ${viewed.facing.label.lowercase()}"
         if (hasPiP && active) customActions = listOf(CustomAccessibilityAction("Đổi ảnh chính") { onSwap(); true })
     }) {
         if (reduced) {
@@ -420,7 +421,7 @@ private fun DetailPhoto(media: DetailMedia, label: String?, modifier: Modifier, 
         } else Text("Không có ảnh", color = Sky.onPhoto, style = SkyText.footnote)
         if (video != null) SelfieVideoPlayback(video, active = true)
         if (label != null) {
-            PhotoLabel(label + if (media.facing == CameraFacing.back) " · Cam sau" else "",
+            PhotoLabel(label + if (media.facing == CameraFacing.back && !media.compositeVideo) " · Cam sau" else "",
                 Modifier.align(Alignment.BottomStart).semantics { liveRegion = LiveRegionMode.Polite })
         }
         if (photo != null && inset != null) {

@@ -205,7 +205,7 @@ public final class AttendanceStore {
         let photoName = "\(base).jpg"
         let secondaryName = photo.secondary.map { _ in "\(base)-pip.jpg" }
         let videoName = video.map { _ in "\(base).mp4" }
-        let corner = secondaryName == nil ? nil : photo.corner
+        let corner = photo.mode == .dual ? photo.corner : nil
         let mode: CameraCaptureMode? = photo.mode == .front ? nil : photo.mode
         let facing: CameraFacing? = mode == nil ? nil : photo.primaryCamera
         var updated = data
