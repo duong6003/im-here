@@ -1,7 +1,7 @@
 import AVFoundation
 import UIKit
 
-/// Xuất video ngắn không tiếng (.mp4 H.264, tối đa 5 giây) và cắt khung ảnh đại diện ở ~0.5 giây.
+/// Xuất video ngắn (.mp4 H.264, tối đa 5 giây) và cắt khung ảnh đại diện ở ~0.5 giây.
 enum VideoProcessor {
     static let maxDurationSeconds: Double = 5.0
     static let thumbnailTargetSeconds: Double = 0.5
@@ -14,10 +14,12 @@ enum VideoProcessor {
         let thumbnail: UIImage
     }
 
-    /// Xuất lại video thành `.mp4` H.264 không có track âm thanh, cắt tối đa 5 giây,
+    /// Xuất lại video thành `.mp4` H.264, giữ âm thanh nếu được yêu cầu, cắt tối đa 5 giây,
     /// đồng thời trích ảnh đại diện ở ~0.5s (tự xoay theo `preferredTransform`).
     /// Chạy ngoài main thread; lỗi thì tự dọn file tạm và ném `AttendanceStoreError.videoExportFailed`.
-    static func export(sourceURL: URL, compact: Bool, cropToSelfie: Bool = false) async throws -> ExportedVideo {
+    static func export(
+        sourceURL: URL, compact: Bool, cropToSelfie: Bool = false, includeAudio: Bool = false
+    ) async throws -> ExportedVideo {
         let tempURL = FileManager.default.temporaryDirectory
             .appending(path: "imhere-export-\(UUID().uuidString).mp4", directoryHint: .notDirectory)
 
@@ -35,7 +37,6 @@ enum VideoProcessor {
             }
             let preferredTransform = try await sourceVideoTrack.load(.preferredTransform)
 
-            // Chỉ chèn track hình vào composition → đầu ra tuyệt đối không có track tiếng.
             let clampedSeconds = min(durationSeconds, maxDurationSeconds)
             let timeRange = CMTimeRange(
                 start: .zero,
@@ -50,6 +51,16 @@ enum VideoProcessor {
             }
             try compositionTrack.insertTimeRange(timeRange, of: sourceVideoTrack, at: .zero)
             compositionTrack.preferredTransform = preferredTransform
+
+            if includeAudio, let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first {
+                let audioRange = timeRange.intersection(try await sourceAudio.load(.timeRange))
+                if audioRange.duration > .zero {
+                    guard let audio = composition.addMutableTrack(
+                        withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid
+                    ) else { throw AttendanceStoreError.videoExportFailed }
+                    try audio.insertTimeRange(audioRange, of: sourceAudio, at: audioRange.start)
+                }
+            }
 
             let preset = cropToSelfie ? AVAssetExportPresetHighestQuality : (compact ? compactPreset : standardPreset)
             guard let session = AVAssetExportSession(asset: composition, presetName: preset) else {
@@ -86,6 +97,10 @@ enum VideoProcessor {
             }
             throw AttendanceStoreError.videoExportFailed
         }
+    }
+
+    static func hasAudio(_ url: URL) async throws -> Bool {
+        try await !AVURLAsset(url: url).loadTracks(withMediaType: .audio).isEmpty
     }
 
     private static func selfieComposition(

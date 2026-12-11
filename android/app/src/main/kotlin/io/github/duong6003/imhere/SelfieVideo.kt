@@ -60,12 +60,14 @@ internal fun posterTimeUs(durationMs: Long): Long = if (durationMs <= 600) durat
 internal fun videoCropUnits(width: Int, height: Int, compact: Boolean): Int =
     minOf(width / 7, height / 10, if (compact) 64 else 102) / 2 * 2
 
-internal data class SelfieVideo(val file: File, val durationMs: Long) {
+internal data class SelfieVideo(val file: File, val durationMs: Long, val hasAudio: Boolean) {
     companion object {
         fun read(file: File): SelfieVideo = file.withVideoMetadata {
             val duration = value(MediaMetadataRetriever.METADATA_KEY_DURATION)
-            SelfieVideo(file, duration)
+            SelfieVideo(file, duration, hasAudioTrack())
         }
+
+        fun hasAudio(file: File): Boolean = file.withVideoMetadata { hasAudioTrack() }
     }
 
     fun poster(compact: Boolean): Bitmap = file.withVideoMetadata {
@@ -105,7 +107,7 @@ internal suspend fun SelfieVideo.export(context: Context, output: File, compact:
                 }
             }.build()
             val crop = Presentation.createForWidthAndHeight(units * 7, units * 10, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
-            val edit = EditedMediaItem.Builder(item).setRemoveAudio(true)
+            val edit = EditedMediaItem.Builder(item)
                 .setEffects(Effects(emptyList(), listOf(crop))).build()
             val decoders = DefaultDecoderFactory.Builder(context).setMediaCodecSelector(selfieDecoder)
                 .setEnableDecoderFallback(true).build()
@@ -142,3 +144,6 @@ private inline fun <T> File.withVideoMetadata(read: MediaMetadataRetriever.() ->
 }
 
 private fun MediaMetadataRetriever.value(key: Int): Long = checkNotNull(extractMetadata(key)?.toLongOrNull())
+
+private fun MediaMetadataRetriever.hasAudioTrack(): Boolean =
+    extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"

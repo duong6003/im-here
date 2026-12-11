@@ -10,41 +10,64 @@ struct HistoryView: View {
 
     @Namespace private var detailNamespace
     @State private var selectedDay: DaySelection?
+    @State private var history: Snapshot?
     #if DEBUG
     @State private var didAutoOpenDemoDetail = false
     #endif
 
-    private var months: [HistoryMonth] {
-        HistoryPlan.months(data: store.data, today: todayStart, calendar: store.calendar)
+    private struct Request: Equatable, Sendable {
+        let data: AttendanceData
+        let today: Date
+        let calendar: Calendar
     }
 
-    private var summary: HistorySummary {
-        HistoryPlan.summary(data: store.data, today: todayStart, calendar: store.calendar)
-    }
+    private struct Snapshot: Sendable {
+        let request: Request
+        let months: [HistoryMonth]
+        let summary: HistorySummary
+        let streak: Int
+        let bestStreak: Int
+        let flame: StreakFlameState
 
-    private var streakValue: Int { store.streak(today: todayStart) }
-    private var bestStreakValue: Int { store.bestStreak(today: todayStart) }
+        init(_ request: Request) {
+            self.request = request
+            let (data, today, calendar) = (request.data, request.today, request.calendar)
+            months = HistoryPlan.months(data: data, today: today, calendar: calendar)
+            summary = HistoryPlan.summary(data: data, today: today, calendar: calendar)
+            streak = StreakRules.streak(data, today: today, calendar: calendar)
+            bestStreak = StreakRules.bestStreak(data, today: today, calendar: calendar)
+            flame = StreakRules.flameState(data, today: today, calendar: calendar)
+        }
+    }
 
     var body: some View {
+        let request = Request(data: store.data, today: todayStart, calendar: store.calendar)
+        let snapshot = history?.request == request ? history : nil
         ZStack {
             SkyBackground()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
-                    headerRow
+                    headerRow(snapshot)
                         .padding(.horizontal, 4)
 
-                    MonthSummaryCard(summary: summary)
+                    if let snapshot {
+                        MonthSummaryCard(summary: snapshot.summary)
 
-                    if months.isEmpty {
-                        Text("Lần có mặt đầu tiên sẽ hiện ở đây.")
-                            .font(.body)
-                            .foregroundStyle(sky.inkSecondary)
-                            .padding(.horizontal, 4)
-                            .padding(.top, 16)
-                    } else {
-                        ForEach(months) { month in
-                            MonthGrid(month: month, detailNamespace: detailNamespace) { selectedDay = $0 }
+                        if snapshot.months.isEmpty {
+                            Text("Lần có mặt đầu tiên sẽ hiện ở đây.")
+                                .font(.body)
+                                .foregroundStyle(sky.inkSecondary)
+                                .padding(.horizontal, 4)
+                                .padding(.top, 16)
+                        } else {
+                            ForEach(snapshot.months) { month in
+                                MonthGrid(month: month, detailNamespace: detailNamespace) { selectedDay = $0 }
+                            }
                         }
+                    } else {
+                        ProgressView("Đang tải lịch sử")
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 16)
                     }
                 }
                 .foregroundStyle(sky.ink)
@@ -53,6 +76,16 @@ struct HistoryView: View {
                 .padding(.bottom, 32)
             }
             .scrollIndicators(.hidden)
+        }
+        .task(id: request) {
+            guard history?.request != request else { return }
+            let calculation = Task.detached(priority: .userInitiated) { Snapshot(request) }
+            let snapshot = await withTaskCancellationHandler {
+                await calculation.value
+            } onCancel: {
+                calculation.cancel()
+            }
+            if !Task.isCancelled { history = snapshot }
         }
         .dayDetailSheet($selectedDay, namespace: detailNamespace)
         #if DEBUG
@@ -82,7 +115,7 @@ struct HistoryView: View {
     }
     #endif
 
-    private var headerRow: some View {
+    private func headerRow(_ snapshot: Snapshot?) -> some View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
@@ -96,11 +129,9 @@ struct HistoryView: View {
                 Spacer(minLength: 8)
             }
 
-            StreakPill(
-                streak: streakValue,
-                flame: StreakRules.flameState(store.data, today: todayStart, calendar: store.calendar),
-                bestStreak: bestStreakValue
-            )
+            if let snapshot {
+                StreakPill(streak: snapshot.streak, flame: snapshot.flame, bestStreak: snapshot.bestStreak)
+            }
         }
     }
 }

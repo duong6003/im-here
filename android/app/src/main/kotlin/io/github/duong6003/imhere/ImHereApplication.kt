@@ -12,6 +12,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -23,8 +26,13 @@ class ImHereApplication : Application() {
     internal val visualPreferences by lazy { getSharedPreferences("visual_preferences", MODE_PRIVATE) }
     internal val reminders by lazy { ReminderScheduler(this) }
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val refreshLock = Mutex()
-    internal val widgetChanges = MutableStateFlow(0L)
+    private val reminderLock = Mutex()
+    private val widgetLock = Mutex()
+    private val widgetChanges = MutableStateFlow(0L)
+    internal val todayWidgetState by lazy {
+        widgetChanges.map { loadTodayWidgetState(this) }
+            .stateIn(background, SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000, replayExpirationMillis = 0), null)
+    }
     private val visualChanges = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == "sky" || key == "companion" || key == CARE_DISMISSED_KEY) refreshWidget()
     }
@@ -36,9 +44,11 @@ class ImHereApplication : Application() {
     }
 
     internal fun refreshWidget(broadcast: BroadcastReceiver.PendingResult? = null) {
-        runBackground(broadcast) {
-            widgetChanges.update { it + 1 }
-            TodayWidget().updateAll(this)
+        launchBackground(broadcast) {
+            widgetLock.withLock {
+                widgetChanges.update { it + 1 }
+                TodayWidget().updateAll(this)
+            }
         }
     }
 
@@ -54,9 +64,13 @@ class ImHereApplication : Application() {
     }
 
     internal fun runBackground(broadcast: BroadcastReceiver.PendingResult? = null, work: suspend () -> Unit) {
+        launchBackground(broadcast) { reminderLock.withLock { work() } }
+    }
+
+    private fun launchBackground(broadcast: BroadcastReceiver.PendingResult?, work: suspend () -> Unit) {
         background.launch {
             try {
-                refreshLock.withLock { work() }
+                work()
             } catch (error: Exception) {
                 Log.w("ImHere", "Unable to refresh background state", error)
             } finally {

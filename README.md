@@ -19,8 +19,8 @@ All screenshots show demo data.
 
 ## Features and platform status
 
-- **iOS** — Selfie check-in and check-out with photos or muted clips up to five seconds. Browse a calendar of entries, view monthly summaries, and see streaks and days with a missing check-in or check-out. Set workdays, hours, and local reminders with optional repeats. Choose a live sky and a companion, manage photo and video retention, export or restore a `.iminbackup`, and view today's status in Home Screen and Lock Screen widgets.
-- **Android** — The native Kotlin and Jetpack Compose port supports photo check-in and check-out with CameraX, capture review, calendar history, streaks, work schedules, skies, and companions. Scheduled reminders, backup and restore, video capture and playback, and widgets are still pending.
+- **iOS** — Selfie check-in and check-out with photos or clips up to five seconds, with optional microphone audio. Browse a calendar of entries, view monthly summaries, and see streaks and days with a missing check-in or check-out. Set workdays, hours, and local reminders with optional repeats. Choose a live sky and a companion, manage photo and video retention, export or restore a `.iminbackup`, and view today's status in Home Screen and Lock Screen widgets.
+- **Android** — The native Kotlin and Jetpack Compose app supports photo and video capture with CameraX, optional microphone audio, capture review, calendar history, streaks, work schedules, reminders, backup and restore, a Today widget, skies, and companions.
 
 ## Build and test
 
@@ -80,4 +80,4 @@ The project is available under the [MIT License](LICENSE). See [Third-party noti
 
 ## Tiếng Việt
 
-imin là ứng dụng chấm công cá nhân bằng selfie khi đến và ra về. Dữ liệu lưu trên thiết bị, không cần tài khoản. Bản iOS có thêm video ngắn không tiếng, nhắc giờ, widget và sao lưu thủ công. Bản Android đã chụp và lưu ảnh được, còn nhắc giờ, sao lưu, video và widget đang chờ triển khai.
+imin là ứng dụng chấm công cá nhân bằng selfie khi đến và ra về. Dữ liệu lưu trên thiết bị, không cần tài khoản. Cả hai bản iOS và Android hỗ trợ ảnh và video ngắn, nhắc giờ, widget và sao lưu thủ công. Mic mặc định tắt mỗi lần mở camera. Bạn có thể bật mic trước khi quay.

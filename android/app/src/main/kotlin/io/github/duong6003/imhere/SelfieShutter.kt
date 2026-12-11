@@ -53,6 +53,7 @@ internal fun SelfieShutter(
     busy: Boolean,
     recording: Boolean,
     dual: Boolean,
+    includesAudio: Boolean,
     elapsedMs: () -> Long,
     onTap: () -> Unit,
     onStart: (handsFree: Boolean) -> Boolean,
@@ -84,7 +85,9 @@ internal fun SelfieShutter(
                 contentDescription = label
                 if (canCapture || recording) onClick { activate() } else disabled()
                 if (canCapture) {
-                    customActions = listOf(CustomAccessibilityAction(if (dual) "Quay video camera trước tối đa 5 giây" else "Quay video 5 giây") { start(true) })
+                    val camera = if (dual) " camera trước" else ""
+                    val sound = if (includesAudio) "có tiếng" else "không tiếng"
+                    customActions = listOf(CustomAccessibilityAction("Quay video$camera $sound tối đa 5 giây") { start(true) })
                 }
             }
             .onKeyEvent { event ->

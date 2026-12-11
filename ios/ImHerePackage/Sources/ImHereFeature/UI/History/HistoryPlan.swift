@@ -156,7 +156,8 @@ enum HistoryPlan {
         var year = currentYear
         var month = currentMonth
 
-        while result.count < maxMonths && (year > earliestYear || (year == earliestYear && month >= earliestMonth)) {
+        while !Task.isCancelled, result.count < maxMonths,
+              year > earliestYear || (year == earliestYear && month >= earliestMonth) {
             if let built = buildMonth(
                 year: year,
                 month: month,
@@ -226,7 +227,8 @@ enum HistoryPlan {
         let attendance = StreakRules.monthAttendance(
             data,
             monthOf: firstOfMonth,
-            today: todayStart,
+            todayStart: todayStart,
+            earliest: earliest,
             calendar: calendar
         )
 

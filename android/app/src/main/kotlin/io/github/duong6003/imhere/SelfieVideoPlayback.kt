@@ -3,6 +3,7 @@
 package io.github.duong6003.imhere
 
 import android.net.Uri
+import android.util.Log
 import android.view.LayoutInflater
 import android.widget.FrameLayout
 import androidx.compose.foundation.background
@@ -19,8 +20,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,6 +40,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -44,26 +48,40 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import io.github.duong6003.imhere.ui.LocalReduceMotion
+import io.github.duong6003.imhere.ui.GlassAction
+import io.github.duong6003.imhere.ui.LocalMediaRevision
 import io.github.duong6003.imhere.ui.LocalSky
 import io.github.duong6003.imhere.ui.Sky
 import io.github.duong6003.imhere.ui.SkyText
 import io.github.duong6003.imhere.ui.motionClick
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
-internal fun SelfieVideoPlayback(file: File, active: Boolean) {
+internal fun SelfieVideoPlayback(file: File, active: Boolean, hasAudio: Boolean? = null) {
     val context = LocalContext.current
     val reduced = LocalReduceMotion.current
     val resumed = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value == Lifecycle.State.RESUMED
     if (!active || !resumed) return
+    val revision = LocalMediaRevision.current.second
+    val detectedAudio by produceState(false, file, revision, hasAudio) {
+        value = false
+        value = hasAudio ?: withContext(Dispatchers.IO) {
+            runCatching { SelfieVideo.hasAudio(file) }
+                .onFailure { Log.w("SelfieVideoPlayback", "Could not read video audio track", it) }
+                .getOrDefault(false)
+        }
+    }
+    var muted by remember(file, revision) { mutableStateOf(true) }
     var playOnce by remember(file, reduced) { mutableStateOf(false) }
     var failed by remember(file) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         if ((!reduced || playOnce) && !failed) {
             var ready by remember(file) { mutableStateOf(false) }
             var player by remember(file) { mutableStateOf<ExoPlayer?>(null) }
-            DisposableEffect(context, file, reduced) {
+            DisposableEffect(context, file, revision, reduced) {
                 val renderers = DefaultRenderersFactory(context).setMediaCodecSelector(selfieDecoder).setEnableDecoderFallback(true)
                 val instance = ExoPlayer.Builder(context, renderers).build().apply {
                     volume = 0f
@@ -89,6 +107,12 @@ internal fun SelfieVideoPlayback(file: File, active: Boolean) {
                     ready = false
                 }
             }
+            LaunchedEffect(player, muted) {
+                player?.apply {
+                    setAudioAttributes(AudioAttributes.DEFAULT, !muted)
+                    volume = if (muted) 0f else 1f
+                }
+            }
             AndroidView(
                 factory = { context ->
                     LayoutInflater.from(context).inflate(R.layout.selfie_video_player, FrameLayout(context), false) as PlayerView
@@ -112,6 +136,15 @@ internal fun SelfieVideoPlayback(file: File, active: Boolean) {
                     Modifier.offset(x = 1.5.dp).size(20.dp), tint = Sky.onPhoto)
             }
         }
+        if (detectedAudio && !failed) {
+            GlassAction(
+                if (muted) "Bật tiếng video" else "Tắt tiếng video",
+                { muted = !muted },
+                Modifier.align(Alignment.TopEnd).padding(14.dp),
+                icon = if (muted) R.drawable.ic_sound_off else R.drawable.ic_sound_on,
+                iconOnly = true,
+            )
+        }
     }
 }
 
@@ -128,15 +161,15 @@ internal fun VideoBadge(card: Boolean, modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun VideoDurationPill(durationMs: Long, modifier: Modifier = Modifier) {
-    val seconds = String.format(Locale.forLanguageTag("vi-VN"), "%.1f", durationMs.coerceAtMost(VIDEO_MAX_MS) / 1000.0)
+internal fun VideoDurationPill(video: SelfieVideo, modifier: Modifier = Modifier) {
+    val seconds = String.format(Locale.forLanguageTag("vi-VN"), "%.1f", video.durationMs.coerceAtMost(VIDEO_MAX_MS) / 1000.0)
     Row(
         modifier.background(Sky.photoScrim.copy(alpha = .65f), CircleShape).padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(painterResource(R.drawable.ic_play), null, Modifier.size(9.dp), tint = Sky.onPhoto)
-        Text("${seconds}s · Không tiếng", color = Sky.onPhoto, style = SkyText.roundedFootnote.copy(
+        Text(if (video.hasAudio) "${seconds}s" else "${seconds}s · Không tiếng", color = Sky.onPhoto, style = SkyText.roundedFootnote.copy(
             fontSize = SkyText.caption.fontSize, lineHeight = SkyText.caption.lineHeight,
         ))
     }

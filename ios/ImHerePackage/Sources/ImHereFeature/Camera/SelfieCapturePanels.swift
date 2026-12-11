@@ -6,6 +6,7 @@ struct SelfieReview {
     struct Video {
         let url: URL
         let duration: Double
+        let hasAudio: Bool
 
         var durationText: String {
             duration.formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "vi_VN")))
@@ -38,6 +39,7 @@ struct SelfieReviewPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var playOnceToken = 0
     @State private var isPlayingOnce = false
+    @State private var isMuted = true
 
     var body: some View {
         ZStack {
@@ -48,7 +50,7 @@ struct SelfieReviewPanel: View {
                         LoopingVideoView(
                             url: video.url, revision: 0,
                             isActive: scenePhase == .active,
-                            loops: !reduceMotion, playOnceToken: playOnceToken
+                            loops: !reduceMotion, playOnceToken: playOnceToken, isMuted: isMuted
                         ) {
                             isPlayingOnce = false
                         }
@@ -67,7 +69,7 @@ struct SelfieReviewPanel: View {
                 .overlay(alignment: .topLeading) {
                     if let video = review.video {
                         Label {
-                            Text("\(video.durationText)s · Không tiếng")
+                            Text(video.hasAudio ? "\(video.durationText)s" : "\(video.durationText)s · Không tiếng")
                         } icon: {
                             Image(systemName: "play.fill").font(.system(size: 9))
                         }
@@ -113,19 +115,28 @@ struct SelfieReviewPanel: View {
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel("Phát video")
-                .accessibilityHint("Phát clip một lần, tắt tiếng")
+                .accessibilityHint("Phát clip một lần")
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if review.video?.hasAudio == true {
+                VideoPlaybackSoundButton(isMuted: $isMuted).padding(14)
             }
         }
         .onAppear { focused.wrappedValue = true }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { isPlayingOnce = false }
+            if phase != .active {
+                isPlayingOnce = false
+                isMuted = true
+            }
         }
         .onChange(of: reduceMotion) { _, _ in isPlayingOnce = false }
     }
 
     private var accessibilityLabel: String {
         if let video = review.video {
-            return "Xem trước video \(review.stamp.spokenMilestone), dài \(video.durationText) giây, không tiếng"
+            let sound = video.hasAudio ? "có âm thanh" : "không tiếng"
+            return "Xem trước video \(review.stamp.spokenMilestone), dài \(video.durationText) giây, \(sound)"
         }
         if review.photo.secondary != nil {
             return "Xem trước ảnh cả hai camera \(review.stamp.spokenMilestone), ảnh chính \(review.photo.primaryCamera.label.lowercased())"

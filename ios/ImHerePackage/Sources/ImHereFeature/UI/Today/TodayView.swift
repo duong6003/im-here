@@ -436,7 +436,6 @@ struct TodayView: View {
     }
 
     private func handleCheckInCapture(_ result: ConfirmedSelfie) {
-        let media = result.media
         let captureTime = result.stamp.time
         let dayKey = store.calendar.dayKey(for: captureTime)
         let wasFirstCheckIn = store.data.checkins.isEmpty
@@ -447,7 +446,7 @@ struct TodayView: View {
 
         Task {
             defer {
-                if case let .video(url) = media {
+                if let url = result.video {
                     SelfieCaptureCleanup.removeIfTemporary(url)
                 }
             }
@@ -457,29 +456,16 @@ struct TodayView: View {
             displayedFlameOverride = previousFlame
             displayedStatusOverride = previousStatus
 
-            let poster: UIImage
             do {
-                switch media {
-                case let .photo(photo):
-                    try withAnimation(Motion.reveal(reduceMotion: reduceMotion)) {
-                        try store.saveMedia(photo, kind: .checkIn, at: captureTime)
-                    }
-                    poster = photo.image
-                case .video:
-                    guard let preparedVideo = result.preparedVideo else {
-                        throw AttendanceStoreError.videoExportFailed
-                    }
-                    try withAnimation(Motion.reveal(reduceMotion: reduceMotion)) {
-                        try store.commitCheckIn(prepared: preparedVideo, at: captureTime, camera: result.videoCamera)
-                    }
-                    poster = preparedVideo.thumbnail
+                try withAnimation(Motion.reveal(reduceMotion: reduceMotion)) {
+                    try store.saveMedia(result.photo, kind: .checkIn, at: captureTime, video: result.video)
                 }
 
                 // Lưu xong mới nạp cache để không hiện ảnh/khung hình chưa được ghi.
                 ThumbnailCache.shared.bumpRevision(dayKey: dayKey, kind: .checkIn)
                 let savedTime = store.data.checkins[dayKey]?.time ?? captureTime
                 let cacheKey = ThumbnailCache.shared.key(dayKey: dayKey, kind: .checkIn, time: savedTime, size: .card)
-                await ThumbnailCache.shared.prime(poster, key: cacheKey, size: .card)
+                await ThumbnailCache.shared.prime(result.photo.photo.image, key: cacheKey, size: .card)
 
                 fadeOutHoldBorderOnSuccess()
                 triggerCaptureCelebration()
@@ -518,7 +504,6 @@ struct TodayView: View {
     }
 
     private func handleCheckOutCapture(_ result: ConfirmedSelfie) {
-        let media = result.media
         let now = result.stamp.time
         let dayKey = store.calendar.dayKey(for: now)
         let previousFlame = liveFlame
@@ -533,7 +518,7 @@ struct TodayView: View {
 
         Task {
             defer {
-                if case let .video(url) = media {
+                if let url = result.video {
                     SelfieCaptureCleanup.removeIfTemporary(url)
                 }
             }
@@ -545,21 +530,8 @@ struct TodayView: View {
             }
             let revealStart: ContinuousClock.Instant
             do {
-                let poster: UIImage
-                switch media {
-                case let .photo(photo):
-                    try withAnimation(Motion.reveal(reduceMotion: reduceMotion)) {
-                        try store.saveMedia(photo, kind: .checkOut, at: captureTime)
-                    }
-                    poster = photo.image
-                case .video:
-                    guard let preparedVideo = result.preparedVideo else {
-                        throw AttendanceStoreError.videoExportFailed
-                    }
-                    try withAnimation(Motion.reveal(reduceMotion: reduceMotion)) {
-                        try store.commitCheckOut(prepared: preparedVideo, at: captureTime, camera: result.videoCamera)
-                    }
-                    poster = preparedVideo.thumbnail
+                try withAnimation(Motion.reveal(reduceMotion: reduceMotion)) {
+                    try store.saveMedia(result.photo, kind: .checkOut, at: captureTime, video: result.video)
                 }
 
                 revealStart = .now
@@ -571,7 +543,7 @@ struct TodayView: View {
                 // Lưu xong mới nạp cache để không hiện ảnh/khung hình chưa được ghi.
                 ThumbnailCache.shared.bumpRevision(dayKey: dayKey, kind: .checkOut)
                 let cacheKey = ThumbnailCache.shared.key(dayKey: dayKey, kind: .checkOut, time: captureTime, size: .card)
-                await ThumbnailCache.shared.prime(poster, key: cacheKey, size: .card)
+                await ThumbnailCache.shared.prime(result.photo.photo.image, key: cacheKey, size: .card)
             } catch {
                 displayedFlameOverride = nil
                 checkOutPhotoOnTop = false

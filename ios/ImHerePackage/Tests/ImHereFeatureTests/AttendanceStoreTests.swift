@@ -445,6 +445,26 @@ final class AttendanceStoreTests {
         #expect(reloaded.data.photoRetentionDays == 90)
     }
 
+    @Test func pruneKeepsMediaReferencedByARetainedDay() throws {
+        let store = AttendanceStore(rootDirectory: rootURL, calendar: calendar)
+        let old = date(2026, 11, 1, 9)
+        let photo = makeImage(width: 40, height: 60)
+        try store.checkIn(photo: photo, at: old)
+        try store.checkOut(photo: photo, at: old.addingTimeInterval(3_600))
+        store.setPhotoRetentionDays(30)
+
+        var imported = store.data
+        imported.checkins["2026-12-09"] = CheckIn(time: wed, photoFile: "2026-11-01.jpg")
+        try JSONEncoder().encode(imported).write(to: rootURL.appending(component: "attendance.json"))
+
+        let restored = AttendanceStore(rootDirectory: rootURL, calendar: calendar)
+        let today = date(2026, 12, 10)
+        #expect(restored.pruneExpiredPhotos(today: today) == ["2026-11-01"])
+        #expect(FileManager.default.fileExists(atPath: restored.photoURL(for: "2026-12-09").path))
+        #expect(!FileManager.default.fileExists(atPath: path("checkins/2026-11-01-out.jpg")))
+        #expect(restored.daysWithExpiredPhotos(retentionDays: 30, today: today).isEmpty)
+    }
+
     // MARK: - Video ngắn (≤ 5 giây, không tiếng, ảnh đại diện, dọn cũ)
 
     @Test func checkInAndCheckOutVideoStripAudioTrimToFiveSecondsAndSavePoster() async throws {
@@ -501,6 +521,17 @@ final class AttendanceStoreTests {
         #expect(reloaded.data == store.data)
         #expect(reloaded.videoURL(for: "2026-12-09", kind: .checkIn) != nil)
         #expect(reloaded.videoURL(for: "2026-12-09", kind: .checkOut) != nil)
+
+        let withAudio = try await VideoProcessor.export(
+            sourceURL: sourceURL, compact: true, cropToSelfie: true, includeAudio: true
+        )
+        defer { try? FileManager.default.removeItem(at: withAudio.tempURL) }
+        let audibleAsset = AVURLAsset(url: withAudio.tempURL)
+        let audibleTracks = try await audibleAsset.loadTracks(withMediaType: .audio)
+        let audioDuration = try await #require(audibleTracks.first).load(.timeRange).duration.seconds
+        #expect(abs(audioDuration - 5.0) <= 0.05)
+        let audibleDuration = try await audibleAsset.load(.duration).seconds
+        #expect(abs(audibleDuration - 5.0) <= 0.05)
     }
 
     @Test func compactModeProducesSmallerVideoThanStandard() async throws {

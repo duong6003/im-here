@@ -10,7 +10,11 @@ final class SelfieCameraPreviewSource: @unchecked Sendable {
 
     @MainActor
     init(mode: CameraCaptureMode) {
+        #if targetEnvironment(simulator)
+        session = AVCaptureSession()
+        #else
         session = mode == .dual ? AVCaptureMultiCamSession() : AVCaptureSession()
+        #endif
         front.videoGravity = .resizeAspectFill
         back.videoGravity = .resizeAspectFill
     }
@@ -406,9 +410,20 @@ actor SelfieCameraSession {
         for (facing, camera) in cameras { updateRotation(angle: camera.desiredRotation, facing: facing) }
     }
 
-    func record(to url: URL, started: @escaping @Sendable () -> Void) async throws {
+    func record(to url: URL, includeAudio: Bool, started: @escaping @Sendable () -> Void) async throws {
         try Task.checkCancellation()
         let connection = try captureConnection(for: movies, inFlight: movieDelegate != nil, event: "record preflight")
+        let audioInput = try includeAudio ? connectMicrophone() : nil
+        defer {
+            movieDelegate = nil
+            if let audioInput {
+                session.beginConfiguration()
+                session.removeInput(audioInput)
+                session.commitConfiguration()
+            }
+            refreshRotation()
+        }
+        try Task.checkCancellation()
         let cameraType = cameras[mode == .back ? .back : .front]?.device.deviceType.rawValue ?? "unknown"
         let codec = movies.outputSettings(for: connection)[AVVideoCodecKey] as? String ?? "default"
         CameraDiagnostics.log(
@@ -416,15 +431,33 @@ actor SelfieCameraSession {
                 + "codec=\(codec) rotation=\(connection.videoRotationAngle) maxSeconds=\(movies.maxRecordedDuration.seconds)",
             level: .info
         )
-        defer {
-            movieDelegate = nil
-            refreshRotation()
-        }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             let delegate = MovieDelegate(continuation, started: started)
             movieDelegate = delegate
             movies.startRecording(to: url, recordingDelegate: delegate)
         }
+    }
+
+    private func connectMicrophone() throws -> AVCaptureDeviceInput {
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+              let device = AVCaptureDevice.default(for: .audio) else {
+            throw Failure.configuration("microphone unavailable")
+        }
+        let input = try AVCaptureDeviceInput(device: device)
+        guard let port = input.ports.first(where: { $0.mediaType == .audio }) else {
+            throw Failure.configuration("microphone port unavailable")
+        }
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        guard session.canAddInput(input) else { throw Failure.configuration("canAddInput(audio)") }
+        session.addInputWithNoConnections(input)
+        let connection = AVCaptureConnection(inputPorts: [port], output: movies)
+        guard session.canAddConnection(connection) else {
+            session.removeInput(input)
+            throw Failure.configuration("canAddConnection(audio)")
+        }
+        session.addConnection(connection)
+        return input
     }
 
     private func captureConnection(for output: AVCaptureOutput, inFlight: Bool, event: String) throws -> AVCaptureConnection {

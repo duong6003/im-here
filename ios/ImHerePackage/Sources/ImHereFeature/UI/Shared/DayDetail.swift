@@ -27,6 +27,7 @@ struct DayDetail: View {
     @Environment(\.todayStart) private var todayStart
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var topKind: PhotoKind = .checkIn
     @State private var checkInOffset: CGSize = .zero
@@ -40,6 +41,8 @@ struct DayDetail: View {
     @State private var isVisible = true
     @State private var playOnceToken = 0
     @State private var isPlayingOnce = false
+    @State private var isVideoMuted = true
+    @State private var videoWithAudio: VideoSource?
     @State private var swappedPhotos: Set<PhotoKind> = []
     @State private var cardSize: CGSize = .zero
     @State private var swapCount = 0
@@ -48,6 +51,11 @@ struct DayDetail: View {
     private var hasTwoPhotos: Bool { checkIn.map { $0.halfDayStatus == nil } ?? false }
     private var visibleKind: PhotoKind { checkIn?.halfDayStatus == .missingIn ? .checkOut : topKind }
     private var todayKey: DayKey { store.calendar.dayKey(for: todayStart) }
+
+    private struct VideoSource: Equatable {
+        let url: URL
+        let revision: Int
+    }
 
     var body: some View {
         ZStack {
@@ -80,6 +88,11 @@ struct DayDetail: View {
         .onDisappear {
             isVisible = false
             isPlayingOnce = false
+            isVideoMuted = true
+        }
+        .onChange(of: showsRetakeCamera) { _, _ in isVideoMuted = true }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { isVideoMuted = true }
         }
         .selfieCapture(
             isPresented: $showsRetakeCamera,
@@ -163,7 +176,9 @@ struct DayDetail: View {
 
     private func cardStack(checkIn: CheckIn) -> some View {
         let canFlip = hasTwoPhotos
-        let topHasVideo = store.videoURL(for: dayKey, kind: visibleKind) != nil
+        let videoSource = store.videoURL(for: dayKey, kind: visibleKind).map {
+            VideoSource(url: $0, revision: ThumbnailCache.shared.revision(for: dayKey, kind: visibleKind))
+        }
         return ZStack {
             ZStack {
                 if canFlip {
@@ -185,7 +200,7 @@ struct DayDetail: View {
                 }
             }
 
-            if reduceMotion, topHasVideo, !isPlayingOnce {
+            if reduceMotion, videoSource != nil, !isPlayingOnce {
                 Button {
                     isPlayingOnce = true
                     playOnceToken += 1
@@ -200,10 +215,28 @@ struct DayDetail: View {
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel("Phát video")
-                .accessibilityHint("Phát clip một lần, tắt tiếng")
+                .accessibilityHint("Phát clip một lần")
             }
         }
         .aspectRatio(SelfieFraming.aspectRatio, contentMode: .fit)
+        .overlay(alignment: .topTrailing) {
+            if let videoSource, videoSource == videoWithAudio {
+                VideoPlaybackSoundButton(isMuted: $isVideoMuted).padding(14)
+            }
+        }
+        .task(id: videoSource) {
+            isVideoMuted = true
+            videoWithAudio = nil
+            guard let videoSource else { return }
+            do {
+                if try await VideoProcessor.hasAudio(videoSource.url), !Task.isCancelled {
+                    videoWithAudio = videoSource
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                CameraDiagnostics.log("Read saved video audio track", error: error)
+            }
+        }
         .onGeometryChange(for: CGSize.self, of: \.size) { cardSize = $0 }
         .matchedTransitionSource(id: "retake", in: cameraNamespace) { source in
             source.clipShape(.rect(cornerRadius: Metrics.cardCorner))
@@ -224,7 +257,7 @@ struct DayDetail: View {
         let restingScale: CGFloat = isTop ? 1 : 0.95
         let videoURL = store.videoURL(for: dayKey, kind: kind)
         let videoRevision = ThumbnailCache.shared.revision(for: dayKey, kind: kind)
-        let isVideoActive = isTop && isVisible && !showsRetakeCamera
+        let isVideoActive = isTop && isVisible && !showsRetakeCamera && scenePhase == .active
         let hasPiP = store.secondaryPhotoURL(for: dayKey, kind: kind) != nil
         let swapped = hasPiP && swappedPhotos.contains(kind)
         let isBack = displayedFacing(kind, checkIn: checkIn) == .back
@@ -250,6 +283,7 @@ struct DayDetail: View {
                         isActive: isVideoActive,
                         loops: !reduceMotion,
                         playOnceToken: isTop ? playOnceToken : 0,
+                        isMuted: !isTop || isVideoMuted || videoWithAudio != VideoSource(url: videoURL, revision: videoRevision),
                         onPlayOnceFinished: {
                             isPlayingOnce = false
                         }
@@ -516,9 +550,8 @@ struct DayDetail: View {
     }
 
     private func handleRetake(_ result: ConfirmedSelfie) {
-        let media = result.media
         guard dayKey == todayKey, let checkIn else {
-            if case let .video(url) = media {
+            if let url = result.video {
                 SelfieCaptureCleanup.removeIfTemporary(url)
             }
             return
@@ -526,64 +559,24 @@ struct DayDetail: View {
         let kind: PhotoKind = result.stamp.isCheckOut ? .checkOut : .checkIn
         Task {
             defer {
-                if case let .video(url) = media {
+                if let url = result.video {
                     SelfieCaptureCleanup.removeIfTemporary(url)
                 }
             }
             do {
-                switch kind {
-                case .checkIn:
-                    guard let time = checkIn.arrivalTime else { return }
-                    // Lưu trước rồi mới nạp cache: lưu lỗi thì không hiện ảnh chưa được ghi.
-                    let poster: UIImage
-                    switch media {
-                    case let .photo(photo):
-                        try store.saveMedia(photo, kind: .checkIn, at: time)
-                        poster = photo.image
-                    case .video:
-                        guard let prepared = result.preparedVideo else {
-                            throw AttendanceStoreError.videoExportFailed
-                        }
-                        try store.commitCheckIn(prepared: prepared, at: time, camera: result.videoCamera)
-                        poster = prepared.thumbnail
-                    }
-                    isPlayingOnce = false
-                    swappedPhotos.remove(kind)
-                    ThumbnailCache.shared.bumpRevision(dayKey: dayKey, kind: .checkIn)
-                    let fullKey = ThumbnailCache.shared.key(dayKey: dayKey, kind: .checkIn, time: time, size: .full)
-                    let cardKey = ThumbnailCache.shared.key(dayKey: dayKey, kind: .checkIn, time: time, size: .card)
-                    await ThumbnailCache.shared.prime(poster, key: fullKey, size: .full)
-                    await ThumbnailCache.shared.prime(poster, key: cardKey, size: .card)
-
-                case .checkOut:
-                    // Chụp lại chỉ thay ảnh/video: giữ giờ ra đã có, như chụp lại ảnh vào.
-                    guard let time = checkIn.checkOut?.time else { return }
-                    // Lưu trước rồi mới nạp cache: lưu lỗi thì không hiện ảnh chưa được ghi.
-                    let poster: UIImage
-                    switch media {
-                    case let .photo(photo):
-                        try store.saveMedia(photo, kind: .checkOut, at: time)
-                        poster = photo.image
-                    case .video:
-                        guard let prepared = result.preparedVideo else {
-                            throw AttendanceStoreError.videoExportFailed
-                        }
-                        try store.commitCheckOut(prepared: prepared, at: time, camera: result.videoCamera)
-                        poster = prepared.thumbnail
-                    }
-                    isPlayingOnce = false
-                    swappedPhotos.remove(kind)
-                    ThumbnailCache.shared.bumpRevision(dayKey: dayKey, kind: .checkOut)
-                    let fullKey = ThumbnailCache.shared.key(dayKey: dayKey, kind: .checkOut, time: time, size: .full)
-                    let cardKey = ThumbnailCache.shared.key(dayKey: dayKey, kind: .checkOut, time: time, size: .card)
-                    await ThumbnailCache.shared.prime(poster, key: fullKey, size: .full)
-                    await ThumbnailCache.shared.prime(poster, key: cardKey, size: .card)
-                }
+                // Chụp lại giữ giờ gốc của mốc đang xem.
+                guard let time = kind == .checkIn ? checkIn.arrivalTime : checkIn.checkOut?.time else { return }
+                try store.saveMedia(result.photo, kind: kind, at: time, video: result.video)
+                isPlayingOnce = false
+                swappedPhotos.remove(kind)
+                ThumbnailCache.shared.bumpRevision(dayKey: dayKey, kind: kind)
+                let fullKey = ThumbnailCache.shared.key(dayKey: dayKey, kind: kind, time: time, size: .full)
+                let cardKey = ThumbnailCache.shared.key(dayKey: dayKey, kind: kind, time: time, size: .card)
+                await ThumbnailCache.shared.prime(result.photo.photo.image, key: fullKey, size: .full)
+                await ThumbnailCache.shared.prime(result.photo.photo.image, key: cardKey, size: .card)
             } catch AttendanceStoreError.checkOutBeforeCheckIn {
                 let inClock = checkIn.arrivalTime.map { DayText.clock($0, calendar: store.calendar) } ?? "—"
                 errorMessage = "Giờ ra phải sau giờ vào (\(inClock))."
-            } catch AttendanceStoreError.videoExportFailed {
-                errorMessage = "Không xuất được video. Thử quay lại nhé."
             } catch {
                 errorMessage = "Không lưu được ảnh. Thử chụp lại nhé."
             }

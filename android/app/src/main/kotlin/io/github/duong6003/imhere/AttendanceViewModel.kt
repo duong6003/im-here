@@ -6,11 +6,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.scale
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import io.github.duong6003.imhere.core.AttendanceData
+import io.github.duong6003.imhere.core.CameraCaptureMode
 import io.github.duong6003.imhere.core.CameraFacing
 import io.github.duong6003.imhere.core.PiPCorner
 import io.github.duong6003.imhere.core.DayKey
@@ -28,6 +31,10 @@ import kotlinx.coroutines.withContext
 internal data class CaptureFeedback(val day: DayKey, val kind: PhotoKind, val previousData: AttendanceData? = null) {
     val saved get() = previousData != null
 }
+
+internal data class ReviewImages(val primary: ImageBitmap, val secondary: ImageBitmap? = null)
+
+private data class DraftReview(val images: ReviewImages, val video: SelfieVideo? = null)
 
 internal class AttendanceViewModel(
     application: Application,
@@ -63,6 +70,8 @@ internal class AttendanceViewModel(
         private set
     var reviewVideo by mutableStateOf<SelfieVideo?>(null)
         private set
+    var reviewImages by mutableStateOf<ReviewImages?>(null)
+        private set
     var reviewLayout by mutableStateOf(CaptureLayout())
         private set
     var reviewWarning by mutableStateOf(false)
@@ -71,6 +80,15 @@ internal class AttendanceViewModel(
         secondaryDraft(target).takeIf { reviewLayout.corner != null }
 
     private val cameraPreferences = application.getSharedPreferences("camera", 0)
+    var preferredCameraMode: CameraCaptureMode?
+        get() {
+            val name = cameraPreferences.getString("mode", null)
+            return CameraCaptureMode.entries.firstOrNull { it.name == name }
+        }
+        set(value) {
+            cameraPreferences.edit().putString("mode", value?.name).apply()
+        }
+
     val preferredPiPCorner get() = PiPCorner.entries.firstOrNull {
         it.name == cameraPreferences.getString("pipCorner", null)
     } ?: PiPCorner.topLeading
@@ -196,11 +214,12 @@ internal class AttendanceViewModel(
                 videoDraft(target).delete()
                 if (secondary != null) secondaryDraft(target).writePortrait(secondary, compact)
                 file.writePortrait(bitmap, compact)
-            } finally {
+                DraftReview(ReviewImages(bitmap.asImageBitmap(), secondary?.asImageBitmap()))
+            } catch (error: Exception) {
                 bitmap.recycle()
                 secondary?.recycle()
+                throw error
             }
-            null
         }
     }
 
@@ -228,10 +247,11 @@ internal class AttendanceViewModel(
                 try {
                     video.writeAtomically { output -> raw.inputStream().use { it.copyTo(output) } }
                     file.writeJpeg(poster, compact)
-                } finally {
+                    DraftReview(ReviewImages(poster.asImageBitmap()), clip.copy(file = video))
+                } catch (error: Exception) {
                     poster.recycle()
+                    throw error
                 }
-                clip.copy(file = video)
             } finally {
                 raw.delete()
             }
@@ -240,7 +260,7 @@ internal class AttendanceViewModel(
 
     private fun receiveMedia(
         target: CaptureTarget, shot: AtomicBoolean, layout: CaptureLayout, warning: Boolean = false,
-        write: (File, Boolean) -> SelfieVideo?,
+        write: (File, Boolean) -> DraftReview,
     ) {
         val compact = data?.compactPhotos == true
         val file = draft(target)
@@ -260,7 +280,9 @@ internal class AttendanceViewModel(
             pendingShot = null
             takingPhoto = false
             if (written.isSuccess && checkCaptureDay(target)) {
-                reviewVideo = written.getOrNull()
+                val draft = written.getOrThrow()
+                reviewImages = draft.images
+                reviewVideo = draft.video
                 reviewLayout = layout
                 reviewWarning = warning
                 review = file
@@ -282,6 +304,7 @@ internal class AttendanceViewModel(
         val previous = capture ?: return
         review = null
         reviewVideo = null
+        reviewImages = null
         reviewLayout = CaptureLayout()
         reviewWarning = false
         captureError = false
@@ -307,6 +330,7 @@ internal class AttendanceViewModel(
         val target = capture
         review = null
         reviewVideo = null
+        reviewImages = null
         reviewLayout = CaptureLayout()
         reviewWarning = false
         updateCapture(null)

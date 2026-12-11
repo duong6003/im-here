@@ -61,7 +61,8 @@ import io.github.duong6003.imhere.ui.Sky
 import io.github.duong6003.imhere.ui.SkySnapshot
 import io.github.duong6003.imhere.ui.companionBitmap
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
@@ -78,23 +79,23 @@ class TodayWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val app = context.applicationContext as ImHereApplication
-        val initial = widgetState(app)
-        val updates = app.widgetChanges.map { widgetState(app) }
+        val updates = app.todayWidgetState
+        val initial = updates.filterNotNull().first()
         provideContent {
-            val state by updates.collectAsState(initial)
-            TodayWidgetLayout(app, state)
+            val state by updates.collectAsState()
+            TodayWidgetLayout(app, state ?: initial)
         }
     }
 }
 
-private data class TodayWidgetState(
+internal data class TodayWidgetState(
     val snapshot: SkySnapshot,
     val companion: Companion,
     val home: HomeWidgetContent,
     val streak: Int,
 )
 
-private suspend fun widgetState(app: ImHereApplication) = withContext(Dispatchers.IO) {
+internal suspend fun loadTodayWidgetState(app: ImHereApplication) = withContext(Dispatchers.IO) {
     val now = Instant.now()
     val zone = ZoneId.systemDefault()
     val data = runCatching { app.attendanceStore.read() }.getOrElse { AttendanceData() }

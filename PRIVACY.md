@@ -8,7 +8,8 @@ On iOS, the app and its widget share attendance data through an on-device App Gr
 
 | Permission | How imin uses it |
 | --- | --- |
-| Camera (iOS and Android) | Capture selfies for check-in and check-out. iOS also records silent short clips. The app requests no microphone access. |
+| Camera (iOS and Android) | Capture selfies and short videos for check-in and check-out. |
+| Microphone (iOS and Android) | Record sound with a video only when you enable the mic in the camera. The mic starts off each time you open the camera. |
 | Notifications (iOS) | Schedule local check-in and check-out reminders and their repeats through iOS. |
 | Notifications (Android) | The manifest declares `POST_NOTIFICATIONS`. The current Android app does not schedule reminders or request notification access. |
 | AlarmKit (iOS 26.1 or later) | If you enable the alarm option and authorize it, repeat reminders can use system alarms. |

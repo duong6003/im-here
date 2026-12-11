@@ -6,6 +6,7 @@ struct SelfieShutterButton: UIViewRepresentable {
     let isRecording: Bool
     let secondsLimit: Int
     let isDual: Bool
+    let includesAudio: Bool
     let onTap: () -> Void
     let onHold: () -> Void
     let onRelease: () -> Void
@@ -41,10 +42,11 @@ struct SelfieShutterButton: UIViewRepresentable {
         button.accessibilityLabel = isRecording ? "Dừng quay video" : isDual ? "Chụp ảnh cả hai camera" : "Chụp ảnh"
         if isRecording {
             button.accessibilityHint = "Chạm để dừng sớm"
-        } else if isDual {
-            button.accessibilityHint = "Chạm để chụp trước và sau, hoặc giữ tối đa \(secondsLimit) giây để quay video camera trước"
         } else {
-            button.accessibilityHint = "Chạm để chụp ảnh, hoặc giữ tối đa \(secondsLimit) giây để quay video không tiếng"
+            let subject = isDual ? "chụp trước và sau" : "chụp ảnh"
+            let camera = isDual ? " camera trước" : ""
+            let sound = includesAudio ? "có tiếng" : "không tiếng"
+            button.accessibilityHint = "Chạm để \(subject), hoặc giữ tối đa \(secondsLimit) giây để quay video\(camera) \(sound)"
         }
         button.accessibilityUserInputLabels = isRecording ? ["Dừng quay", "Dừng"] : ["Chụp ảnh", "Chụp"]
         button.accessibilityCustomActions = isEnabled && !isRecording ? [

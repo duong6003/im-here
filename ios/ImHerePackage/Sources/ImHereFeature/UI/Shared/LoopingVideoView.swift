@@ -2,7 +2,7 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-/// Phát video tắt tiếng phủ kín khung (`resizeAspectFill`) đè lên ảnh đại diện.
+/// Phát video phủ kín khung (`resizeAspectFill`) đè lên ảnh đại diện, mặc định tắt tiếng.
 /// - Bình thường (`loops == true`): tự phát lặp bằng `AVPlayerLooper` khi `isActive == true`.
 /// - Reduce Motion (`loops == false`): không tự phát; chỉ phát một lần khi `playOnceToken` tăng.
 struct LoopingVideoView: UIViewRepresentable {
@@ -11,6 +11,7 @@ struct LoopingVideoView: UIViewRepresentable {
     let isActive: Bool
     let loops: Bool
     let playOnceToken: Int
+    var isMuted = true
     var onPlayOnceFinished: () -> Void = {}
 
     func makeCoordinator() -> Coordinator {
@@ -28,7 +29,8 @@ struct LoopingVideoView: UIViewRepresentable {
             revision: revision,
             isActive: isActive,
             loops: loops,
-            playOnceToken: playOnceToken
+            playOnceToken: playOnceToken,
+            isMuted: isMuted
         )
         return view
     }
@@ -43,7 +45,8 @@ struct LoopingVideoView: UIViewRepresentable {
             revision: revision,
             isActive: isActive,
             loops: loops,
-            playOnceToken: playOnceToken
+            playOnceToken: playOnceToken,
+            isMuted: isMuted
         )
     }
 
@@ -88,7 +91,8 @@ struct LoopingVideoView: UIViewRepresentable {
             self.player = player
         }
 
-        func configure(url: URL, revision: Int, isActive: Bool, loops: Bool, playOnceToken: Int) {
+        func configure(url: URL, revision: Int, isActive: Bool, loops: Bool, playOnceToken: Int, isMuted: Bool) {
+            player.isMuted = isMuted
             let key = SourceKey(url: url, revision: revision, loops: loops)
             if loadedKey != key {
                 resetItems()
@@ -164,5 +168,24 @@ struct LoopingVideoView: UIViewRepresentable {
                 self.endObserver = nil
             }
         }
+    }
+}
+
+struct VideoPlaybackSoundButton: View {
+    @Binding var isMuted: Bool
+
+    var body: some View {
+        Button {
+            isMuted.toggle()
+        } label: {
+            Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Sky.onPhoto)
+                .frame(width: 44, height: 44)
+                .background(Sky.photoScrim.opacity(0.65), in: .circle)
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(isMuted ? "Bật tiếng video" : "Tắt tiếng video")
+        .accessibilityIdentifier("video.sound")
     }
 }

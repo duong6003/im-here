@@ -1,6 +1,7 @@
 package io.github.duong6003.imhere
 
 import android.Manifest
+import android.app.Activity
 import android.graphics.Bitmap
 import android.app.admin.DevicePolicyManager
 import android.content.Intent
@@ -12,6 +13,7 @@ import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityCompat
 import androidx.camera.core.ImageCapture
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Recording
@@ -44,7 +46,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -154,9 +158,19 @@ internal fun SelfieScreen(
     val backCamera = remember(context) { context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA) }
     val hasCamera = frontCamera || backCamera
     val bothCameras = frontCamera && backCamera
-    val initialFacing = if (frontCamera) CameraFacing.front else CameraFacing.back
-    var mode by rememberSaveable { mutableStateOf(if (frontCamera) CameraCaptureMode.front else CameraCaptureMode.back) }
-    var primary by rememberSaveable { mutableStateOf(initialFacing) }
+    val hasMicrophone = remember(context) { context.packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE) }
+    var mode by rememberSaveable {
+        val preferred = attendance.preferredCameraMode
+        val initialMode = when {
+            bothCameras && preferred != null -> preferred
+            frontCamera -> CameraCaptureMode.front
+            else -> CameraCaptureMode.back
+        }
+        mutableStateOf(initialMode)
+    }
+    var primary by rememberSaveable {
+        mutableStateOf(if (mode == CameraCaptureMode.back) CameraFacing.back else CameraFacing.front)
+    }
     var corner by rememberSaveable { mutableStateOf(attendance.preferredPiPCorner) }
     var forcedFacing by remember { mutableStateOf<CameraFacing?>(null) }
     var videoOnly by remember { mutableStateOf(false) }
@@ -185,11 +199,38 @@ internal fun SelfieScreen(
 
     var allowed by remember { mutableStateOf(hasPermission()) }
     var restricted by remember { mutableStateOf(cameraDisabled()) }
+    var microphoneEnabled by rememberSaveable(target.id) { mutableStateOf(false) }
+    var requestingMicrophone by remember { mutableStateOf(false) }
+    var showMicrophoneSettings by remember { mutableStateOf(false) }
     var requested by rememberSaveable { mutableStateOf(false) }
     var requesting by remember { mutableStateOf(false) }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         allowed = it
         requesting = false
+    }
+    val microphonePermission = Manifest.permission.RECORD_AUDIO
+    val requestMicrophone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        requestingMicrophone = false
+        microphoneEnabled = granted && activeNow
+        if (!granted && activeNow) {
+            val activity = context as? Activity
+            if (activity != null && ActivityCompat.shouldShowRequestPermissionRationale(activity, microphonePermission)) {
+                announcement = "Chưa cấp quyền mic. Chạm nút mic để thử lại."
+            } else {
+                showMicrophoneSettings = true
+            }
+        }
+    }
+
+    fun toggleMicrophone() {
+        if (microphoneEnabled) {
+            microphoneEnabled = false
+        } else if (ContextCompat.checkSelfPermission(context, microphonePermission) == PackageManager.PERMISSION_GRANTED) {
+            microphoneEnabled = true
+        } else {
+            requestingMicrophone = true
+            requestMicrophone.launch(microphonePermission)
+        }
     }
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -203,18 +244,21 @@ internal fun SelfieScreen(
     }
     var lastPhoto by remember { mutableStateOf<File?>(null) }
     var lastVideo by remember { mutableStateOf<SelfieVideo?>(null) }
+    var lastReviewImages by remember { mutableStateOf<ReviewImages?>(null) }
     var lastSecondary by remember { mutableStateOf<File?>(null) }
     var lastLayout by remember { mutableStateOf(CaptureLayout()) }
     val currentPhoto = attendance.review
     val receivedPhoto = active && currentPhoto != null && lastPhoto != currentPhoto
     val photo = if (active) currentPhoto else lastPhoto
     val video = if (active && photo != null) attendance.reviewVideo else lastVideo
+    val reviewImages = if (active && photo != null) attendance.reviewImages else lastReviewImages
     val secondary = if (active && photo != null) attendance.reviewSecondary(target) else lastSecondary
     val layout = if (active && photo != null) attendance.reviewLayout else lastLayout
     SideEffect {
         if (currentPhoto != null) {
             lastPhoto = currentPhoto
             lastVideo = attendance.reviewVideo
+            lastReviewImages = attendance.reviewImages
             lastSecondary = attendance.reviewSecondary(target)
             lastLayout = attendance.reviewLayout
         }
@@ -246,11 +290,10 @@ internal fun SelfieScreen(
     val elapsedSeconds by remember(target.id) { derivedStateOf { (elapsedMs / 1_000).toInt() } }
     var handsFree by remember(target.id) { mutableStateOf(false) }
     var pendingRecording by remember(target.id) { mutableStateOf<Job?>(null) }
-    var frozenSelfie by remember { mutableStateOf<ImageBitmap?>(null) }
-    var frozenRearPreview by remember { mutableStateOf<ImageBitmap?>(null) }
+    var frozenPrimary by remember { mutableStateOf<ImageBitmap?>(null) }
     val switchProgress = remember { Animatable(0f) }
-    LaunchedEffect(frozenSelfie, reduced) {
-        if (frozenSelfie != null && !reduced) {
+    LaunchedEffect(frozenPrimary, reduced) {
+        if (frozenPrimary != null && !reduced) {
             switchProgress.snapTo(0f)
             switchProgress.animateTo(1f, tween(1_000))
         }
@@ -266,13 +309,15 @@ internal fun SelfieScreen(
     val cameraRestricted = restricted || status == CameraStatus.restricted
     val denied = !allowed && requested && !requesting
     val largeText = LocalDensity.current.fontScale >= 1.4f
-    val canCapture = active && resumed && photo == null && allowed && status == CameraStatus.ready && !cameraBusy && !saving && !dragging
+    val canCapture = active && resumed && photo == null && allowed && status == CameraStatus.ready &&
+        !cameraBusy && !saving && !dragging && !requestingMicrophone
     val captureReady by rememberUpdatedState(canCapture)
     val latestCapture by rememberUpdatedState(capture)
 
     fun selectMode() {
         outgoingPreview = previewSnapshot?.invoke()?.asImageBitmap()
         mode = CameraCaptureMode.entries[(mode.ordinal + 1) % CameraCaptureMode.entries.size]
+        attendance.preferredCameraMode = mode
         primary = if (mode == CameraCaptureMode.back) CameraFacing.back else CameraFacing.front
         capture = null
         status = CameraStatus.loading
@@ -350,12 +395,13 @@ internal fun SelfieScreen(
                             front = selfie.await()
                         }
                     } else {
-                        if (selected == CameraFacing.back) frozenRearPreview = previewSnapshot?.invoke()?.asImageBitmap()
-                        switchLens(CameraFacing.front)
-                        front = snap(CameraFacing.front, awaitCamera(CameraFacing.front)?.cameras?.get(CameraFacing.front))
-                        frozenSelfie = front?.copy(Bitmap.Config.ARGB_8888, false)?.asImageBitmap()
-                        switchLens(CameraFacing.back)
-                        back = snap(CameraFacing.back, awaitCamera(CameraFacing.back)?.cameras?.get(CameraFacing.back))
+                        val first = snap(selected, useCases.cameras[selected])
+                        if (selected == CameraFacing.front) front = first else back = first
+                        frozenPrimary = first?.copy(Bitmap.Config.ARGB_8888, false)?.asImageBitmap()
+                        val other = selected.other
+                        switchLens(other)
+                        val second = snap(other, awaitCamera(other)?.cameras?.get(other))
+                        if (other == CameraFacing.front) front = second else back = second
                     }
                     val layout = when {
                         front != null && back != null -> CaptureLayout(selected, selectedCorner)
@@ -370,8 +416,7 @@ internal fun SelfieScreen(
                 }
                 delivered = true
             } finally {
-                frozenSelfie = null
-                frozenRearPreview = null
+                frozenPrimary = null
                 if (forcedFacing != null) switchLens(null)
                 front?.recycle()
                 back?.recycle()
@@ -389,8 +434,13 @@ internal fun SelfieScreen(
         current.stop()
     }
 
-    fun recordVideo(cases: SelfieUseCases, free: Boolean): Boolean {
+    fun recordVideo(cases: SelfieUseCases, free: Boolean, includeAudio: Boolean): Boolean {
         val useCase = cases.video ?: return false
+        if (includeAudio && ContextCompat.checkSelfPermission(context, microphonePermission) != PackageManager.PERMISSION_GRANTED) {
+            microphoneEnabled = false
+            showMicrophoneSettings = true
+            return false
+        }
         var temporary: File? = null
         try {
             val raw = File.createTempFile("selfie-raw-", ".mp4", context.cacheDir)
@@ -400,41 +450,43 @@ internal fun SelfieScreen(
             startedAt = 0
             elapsedMs = 0
             handsFree = free
-            recording = useCase.output.prepareRecording(context, options)
-                .start(ContextCompat.getMainExecutor(context)) { event ->
-                    when (event) {
-                        is VideoRecordEvent.Start -> startedAt = SystemClock.elapsedRealtime()
-                        is VideoRecordEvent.Status -> {
-                            startedAt = SystemClock.elapsedRealtime() - event.recordingStats.recordedDurationNanos / 1_000_000
-                        }
-                        is VideoRecordEvent.Finalize -> {
-                            val outcome = recordingOutcome(event.recordingStats.recordedDurationNanos / 1_000_000, event.error, stopping)
-                            recording = null
-                            stopping = false
-                            if (discardRecording || !activeNow || attendance.capture?.id != target.id) {
+            val pending = useCase.output.prepareRecording(context, options)
+            val configured = if (includeAudio) pending.withAudioEnabled() else pending
+            recording = configured.start(ContextCompat.getMainExecutor(context)) { event ->
+                when (event) {
+                    is VideoRecordEvent.Start -> startedAt = SystemClock.elapsedRealtime()
+                    is VideoRecordEvent.Status -> {
+                        startedAt = SystemClock.elapsedRealtime() - event.recordingStats.recordedDurationNanos / 1_000_000
+                    }
+                    is VideoRecordEvent.Finalize -> {
+                        val outcome = recordingOutcome(event.recordingStats.recordedDurationNanos / 1_000_000, event.error, stopping)
+                        recording = null
+                        stopping = false
+                        if (discardRecording || !activeNow || attendance.capture?.id != target.id) {
+                            raw.delete()
+                        } else when (outcome) {
+                            RecordingOutcome.Video -> attendance.receiveVideo(raw, cases.videoFacing)
+                            RecordingOutcome.Photo -> {
                                 raw.delete()
-                            } else when (outcome) {
-                                RecordingOutcome.Video -> attendance.receiveVideo(raw, cases.videoFacing)
-                                RecordingOutcome.Photo -> {
-                                    raw.delete()
-                                    if (forcedFacing == null) takePhoto()
-                                }
-                                RecordingOutcome.Retry -> {
-                                    raw.delete()
-                                    Log.w("SelfieScreen", "Recording failed (${event.error})", event.cause)
-                                    attendance.reportError("Không quay được video. Thử lại nhé.")
-                                }
+                                if (forcedFacing == null) takePhoto()
                             }
-                            if (forcedFacing != null) switchLens(null)
+                            RecordingOutcome.Retry -> {
+                                raw.delete()
+                                Log.w("SelfieScreen", "Recording failed (${event.error})", event.cause)
+                                attendance.reportError("Không quay được video. Thử lại nhé.")
+                            }
                         }
+                        if (forcedFacing != null) switchLens(null)
                     }
                 }
+            }
             haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
             return true
         } catch (error: Exception) {
             temporary?.delete()
             Log.w("SelfieScreen", "Could not start recording", error)
-            attendance.reportError("Không quay được video. Thử lại nhé.")
+            attendance.reportError(if (includeAudio) "Không quay được video có tiếng. Bạn có thể tắt mic rồi thử lại."
+                else "Không quay được video. Thử lại nhé.")
             return false
         }
     }
@@ -443,7 +495,8 @@ internal fun SelfieScreen(
         if (!captureReady || !hasPermission()) return false
         val useCases = latestCapture ?: return false
         val facing = if (dual) CameraFacing.front else primary
-        if (useCases.videoFacing == facing && useCases.video != null) return recordVideo(useCases, free)
+        val includeAudio = microphoneEnabled
+        if (useCases.videoFacing == facing && useCases.video != null) return recordVideo(useCases, free, includeAudio)
         handsFree = free
         switchLens(facing)
         videoOnly = true
@@ -452,8 +505,10 @@ internal fun SelfieScreen(
         pendingRecording = scope.launch {
             try {
                 val camera = awaitCamera(facing)
-                if (camera == null || !recordVideo(camera, free)) {
+                if (camera?.video == null) {
                     attendance.reportError("Không quay được video. Thử lại nhé.")
+                } else {
+                    recordVideo(camera, free, includeAudio)
                 }
             } finally {
                 pendingRecording = null
@@ -507,6 +562,22 @@ internal fun SelfieScreen(
             if (photo != null) retake() else onClose()
         }
     }
+    if (showMicrophoneSettings && active) {
+        AlertDialog(
+            onDismissRequest = { showMicrophoneSettings = false },
+            title = { Text("Cần quyền mic") },
+            text = { Text("Cho phép imin dùng mic để quay video có tiếng.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showMicrophoneSettings = false
+                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                }) { Text("Mở Cài đặt") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMicrophoneSettings = false }) { Text("Để sau") }
+            },
+        )
+    }
     Column(
         Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -556,7 +627,7 @@ internal fun SelfieScreen(
                     AnimatedContent(photo != null, Modifier.fillMaxSize(), transitionSpec = { reviewFade(reduced).using(null) }, label = "Xem lại ảnh") { review ->
                         when {
                             review -> {
-                                val image = rememberStoredPhoto(photo ?: lastPhoto, maxDimension = 1600)
+                                val image = reviewImages?.primary ?: rememberStoredPhoto(photo ?: lastPhoto, maxDimension = 1600)
                                 val label = if (video != null) "video" else "ảnh"
                                 Box(Modifier.fillMaxSize().semantics(mergeDescendants = true) {
                                     contentDescription = "Xem trước $label ${tag.lowercase()} lúc $clock" +
@@ -567,12 +638,12 @@ internal fun SelfieScreen(
                                     if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                                     else CircularProgressIndicator()
                                     if (video != null) {
-                                        SelfieVideoPlayback(video.file, active && photo != null)
-                                        VideoDurationPill(video.durationMs, Modifier.align(Alignment.TopStart).padding(14.dp))
+                                        SelfieVideoPlayback(video.file, active && photo != null, hasAudio = video.hasAudio)
+                                        VideoDurationPill(video, Modifier.align(Alignment.TopStart).padding(14.dp))
                                     }
                                     PhotoLabel("$tag $clock" + if (layout.primary == CameraFacing.back) " · Cam sau" else "",
                                         Modifier.align(Alignment.BottomStart).padding(start = 10.dp))
-                                    val pipImage = rememberStoredPhoto(secondary, maxDimension = 512)
+                                    val pipImage = reviewImages?.secondary ?: rememberStoredPhoto(secondary, maxDimension = 512)
                                     val pipCorner = layout.corner
                                     if (pipImage != null && pipCorner != null) {
                                         CameraPiP(pipCorner, PiPSurface.Detail) { PiPImage(pipImage) }
@@ -602,15 +673,14 @@ internal fun SelfieScreen(
                                         onStatus = { next, useCase -> status = next; capture = useCase },
                                         onSnapshot = { previewSnapshot = it },
                                     ) { preview ->
-                                        val frozen = frozenSelfie
+                                        val frozen = frozenPrimary
                                         val outgoing = outgoingPreview
                                         if (outgoing != null && !cameraBusy) {
                                             Image(outgoing, null, Modifier.fillMaxSize()
                                                 .graphicsLayer { alpha = previewFade.value }
                                                 .then(if (reduced) Modifier else Modifier.blur(2.dp)), contentScale = ContentScale.Crop)
                                         }
-                                        val frozenPrimary = frozenRearPreview ?: frozen?.takeIf { primary == CameraFacing.front }
-                                        if (frozenPrimary != null) PiPImage(frozenPrimary)
+                                        if (frozen != null) PiPImage(frozen)
                                         if (dual && !recordingUi) {
                                             val locked = cameraBusy || saving || !active
                                             CameraPiP(corner, PiPSurface.Finder,
@@ -624,7 +694,6 @@ internal fun SelfieScreen(
                                             ) {
                                                 when {
                                                     preview != null -> preview()
-                                                    frozen != null && primary == CameraFacing.back -> PiPImage(frozen)
                                                     else -> Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .35f)),
                                                         contentAlignment = Alignment.Center) {
                                                         Text(if (primary == CameraFacing.front) "Sau" else "Trước",
@@ -639,7 +708,7 @@ internal fun SelfieScreen(
                                         }
                                     }
                                 }
-                                if (status == CameraStatus.unavailable && frozenSelfie == null) {
+                                if (status == CameraStatus.unavailable && frozenPrimary == null) {
                                     CameraMessage("Camera chưa sẵn sàng", "Kiểm tra quyền truy cập camera rồi thử lại nhé.")
                                 } else {
                                     Box(Modifier.fillMaxSize().border(if (recordingUi) 2.5.dp else 1.dp,
@@ -648,7 +717,7 @@ internal fun SelfieScreen(
                                     ViewfinderCorners(Color.White.copy(alpha = if (recordingUi) .15f else .45f),
                                         inset = 19.dp, stroke = 2.dp, omitted = corner.takeIf { dual && !recordingUi })
                                     if (status == CameraStatus.loading && !cameraBusy) CircularProgressIndicator()
-                                    val notice = if (frozenSelfie != null) "Đang chụp camera còn lại…" else announcement
+                                    val notice = if (frozenPrimary != null) "Đang chụp camera còn lại…" else announcement
                                     if (notice != null) CameraStatusPill(notice, Modifier.align(Alignment.TopCenter))
                                 }
                             }
@@ -702,12 +771,25 @@ internal fun SelfieScreen(
                             style = SkyText.caption, fontWeight = FontWeight.Medium, color = sky.inkSecondary,
                             textAlign = TextAlign.Center,
                         )
-                        SelfieShutter(
-                            canCapture, takingPhoto || stopping, recordingUi,
-                            dual = dual,
-                            elapsedMs = { elapsedMs }, onTap = { takePhoto() },
-                            onStart = { startRecording(it) }, onStop = { stopRecording() },
-                        )
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            SelfieShutter(
+                                canCapture, takingPhoto || stopping, recordingUi,
+                                dual = dual, includesAudio = microphoneEnabled,
+                                elapsedMs = { elapsedMs }, onTap = { takePhoto() },
+                                onStart = { startRecording(it) }, onStop = { stopRecording() },
+                            )
+                            if (hasMicrophone) {
+                                GlassAction(
+                                    if (microphoneEnabled) "Tắt mic khi quay" else "Bật mic khi quay",
+                                    ::toggleMicrophone,
+                                    Modifier.align(Alignment.CenterEnd).padding(end = 12.dp)
+                                        .alpha(if (canCapture) 1f else .45f),
+                                    enabled = canCapture,
+                                    icon = if (microphoneEnabled) R.drawable.ic_mic else R.drawable.ic_mic_off,
+                                    iconOnly = true,
+                                )
+                            }
+                        }
                     }
                 }
             }

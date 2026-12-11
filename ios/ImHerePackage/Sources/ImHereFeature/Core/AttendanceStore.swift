@@ -13,7 +13,9 @@ public enum AttendanceStoreError: Error, Equatable, Sendable {
 
 @MainActor @Observable
 public final class AttendanceStore {
-    public private(set) var data: AttendanceData
+    public private(set) var data: AttendanceData {
+        didSet { bestStreakCache = nil }
+    }
     public private(set) var lastBackupDate: Date?
 
     /// Gọi sau mỗi lần dữ liệu đổi (không gọi lúc khởi tạo).
@@ -27,12 +29,13 @@ public final class AttendanceStore {
     @ObservationIgnored private let backupDefaults: UserDefaults?
     @ObservationIgnored private let backupArchive = AttendanceBackupArchive()
     @ObservationIgnored private var mediaRevision = 0
+    @ObservationIgnored private var bestStreakCache: (day: Date, value: Int)?
 
     private static let lastBackupDateKey = "lastBackupDate"
-    private static let maxPhotoSide: CGFloat = 1600
-    private static let jpegQuality: CGFloat = 0.8
-    private static let compactPhotoSide: CGFloat = 800
-    private static let compactJpegQuality: CGFloat = 0.6
+    private nonisolated static let maxPhotoSide: CGFloat = 1600
+    private nonisolated static let jpegQuality: CGFloat = 0.8
+    private nonisolated static let compactPhotoSide: CGFloat = 800
+    private nonisolated static let compactJpegQuality: CGFloat = 0.6
     private static let logger = Logger(subsystem: "io.github.duong6003.imhere", category: "AttendanceStore")
 
     /// - Parameter rootDirectory: nếu có, JSON (`attendance.json`) và ảnh/video (`checkins/`) nằm dưới thư mục này
@@ -70,7 +73,12 @@ public final class AttendanceStore {
     }
 
     public func bestStreak(today: Date = .now) -> Int {
-        StreakRules.bestStreak(data, today: today, calendar: calendar)
+        let snapshot = data
+        let day = calendar.startOfDay(for: today)
+        if let bestStreakCache, bestStreakCache.day == day { return bestStreakCache.value }
+        let value = StreakRules.bestStreak(snapshot, today: day, calendar: calendar)
+        bestStreakCache = (day, value)
+        return value
     }
 
     public func isCheckedIn(on day: Date) -> Bool {
@@ -132,9 +140,7 @@ public final class AttendanceStore {
 
     @discardableResult
     public func checkIn(video: URL, at time: Date = .now) async throws -> UIImage {
-        let prepared = try await prepareVideo(video)
-        try commitCheckIn(prepared: prepared, at: time)
-        return prepared.thumbnail
+        try await saveVideo(video, kind: .checkIn, at: time)
     }
 
     public func checkOut(photo: UIImage, at time: Date = .now) throws {
@@ -144,29 +150,37 @@ public final class AttendanceStore {
     @discardableResult
     public func checkOut(video: URL, at time: Date = .now) async throws -> UIImage {
         try validateCheckOut(data.checkins[calendar.dayKey(for: time)], at: time)
-        let prepared = try await prepareVideo(video)
-        try commitCheckOut(prepared: prepared, at: time)
-        return prepared.thumbnail
+        return try await saveVideo(video, kind: .checkOut, at: time)
     }
 
-    func prepareVideo(_ sourceURL: URL) async throws -> VideoProcessor.ExportedVideo {
-        try await VideoProcessor.export(sourceURL: sourceURL, compact: data.compactPhotos)
+    private func saveVideo(_ source: URL, kind: PhotoKind, at time: Date) async throws -> UIImage {
+        let compact = data.compactPhotos
+        let video = try await VideoProcessor.export(sourceURL: source, compact: compact)
+        defer { try? FileManager.default.removeItem(at: video.tempURL) }
+        let photo = try await Self.preparePhoto(CapturedPhoto(image: video.thumbnail), compact: compact)
+        try saveMedia(photo, kind: kind, at: time, video: video.tempURL)
+        return video.thumbnail
     }
 
-    func commitCheckIn(
-        prepared: VideoProcessor.ExportedVideo, at time: Date = .now, camera: CameraFacing = .front
-    ) throws {
-        defer { try? FileManager.default.removeItem(at: prepared.tempURL) }
-        let poster = CapturedPhoto(image: prepared.thumbnail, primaryCamera: camera)
-        try saveMedia(poster, kind: .checkIn, at: time, video: prepared.tempURL)
+    struct PreparedPhoto: Sendable {
+        let photo: CapturedPhoto
+        let primaryJPEG: Data
+        let secondaryJPEG: Data?
     }
 
-    func commitCheckOut(
-        prepared: VideoProcessor.ExportedVideo, at time: Date = .now, camera: CameraFacing = .front
-    ) throws {
-        defer { try? FileManager.default.removeItem(at: prepared.tempURL) }
-        let poster = CapturedPhoto(image: prepared.thumbnail, primaryCamera: camera)
-        try saveMedia(poster, kind: .checkOut, at: time, video: prepared.tempURL)
+    nonisolated static func preparePhoto(_ photo: CapturedPhoto, compact: Bool) async throws -> PreparedPhoto {
+        let encoder = Task.detached(priority: .userInitiated) {
+            try encodePhoto(photo, compact: compact)
+        }
+        let encoded = try await encoder.value
+        try Task.checkCancellation()
+        return encoded
+    }
+
+    private nonisolated static func encodePhoto(_ photo: CapturedPhoto, compact: Bool) throws -> PreparedPhoto {
+        let primary = try jpegData(from: photo.image, compact: compact)
+        let secondary = try photo.secondary.map { try jpegData(from: $0, compact: compact) }
+        return PreparedPhoto(photo: photo, primaryJPEG: primary, secondaryJPEG: secondary)
     }
 
     private func validateCheckOut(_ existing: CheckIn?, at time: Date) throws {
@@ -177,6 +191,12 @@ public final class AttendanceStore {
     }
 
     func saveMedia(_ photo: CapturedPhoto, kind: PhotoKind, at time: Date, video: URL? = nil) throws {
+        if kind == .checkOut { try validateCheckOut(data.checkins[calendar.dayKey(for: time)], at: time) }
+        try saveMedia(Self.encodePhoto(photo, compact: data.compactPhotos), kind: kind, at: time, video: video)
+    }
+
+    func saveMedia(_ prepared: PreparedPhoto, kind: PhotoKind, at time: Date, video: URL? = nil) throws {
+        let photo = prepared.photo
         let key = calendar.dayKey(for: time)
         let previous = data.checkins[key]
         if kind == .checkOut { try validateCheckOut(previous, at: time) }
@@ -203,9 +223,9 @@ public final class AttendanceStore {
             )
         }
 
-        var jpegFiles = [photoName: try Self.jpegData(from: photo.image, compact: data.compactPhotos)]
-        if let secondaryName, let secondary = photo.secondary {
-            jpegFiles[secondaryName] = try Self.jpegData(from: secondary, compact: data.compactPhotos)
+        var jpegFiles = [photoName: prepared.primaryJPEG]
+        if let secondaryName, let secondary = prepared.secondaryJPEG {
+            jpegFiles[secondaryName] = secondary
         }
         try commitMedia(jpegFiles, video: video, videoName: videoName, updated: updated)
 
@@ -362,13 +382,7 @@ public final class AttendanceStore {
 
     /// Các ngày còn file ảnh hoặc video vào/ra trên đĩa và cũ hơn `retentionDays` ngày tính từ đầu ngày `today`.
     public func daysWithExpiredPhotos(retentionDays: Int, today: Date = .now) -> [DayKey] {
-        let todayStart = calendar.startOfDay(for: today)
-        guard let cutoff = calendar.date(byAdding: .day, value: -retentionDays, to: todayStart) else { return [] }
-        return data.checkins.keys.filter { key in
-            guard let day = calendar.date(for: key), day < cutoff else { return false }
-            return mediaFileURLs(for: key).contains(where: Self.fileExists)
-        }
-        .sorted()
+        expiredMedia(retentionDays: retentionDays, today: today).keys.sorted()
     }
 
     /// Xoá file ảnh và video vào/ra của các ngày quá hạn theo `photoRetentionDays`. Giờ vào/ra, ngày nghỉ và streak giữ nguyên.
@@ -376,25 +390,31 @@ public final class AttendanceStore {
     @discardableResult
     public func pruneExpiredPhotos(today: Date = .now) -> [DayKey] {
         guard let retentionDays = data.photoRetentionDays else { return [] }
-        let expired = daysWithExpiredPhotos(retentionDays: retentionDays, today: today)
-        if !expired.isEmpty { mediaRevision &+= 1 }
+        let mediaByDay = expiredMedia(retentionDays: retentionDays, today: today)
+        guard !mediaByDay.isEmpty else { return [] }
+        var removed = Set<String>()
+        for name in Set(mediaByDay.values.joined()) {
+            let url = photosDirectory.appending(component: name, directoryHint: .notDirectory)
+            do {
+                try FileManager.default.removeItem(at: url)
+                removed.insert(name)
+            } catch {
+                Self.logger.error("Không xoá được tệp cũ: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        guard !removed.isEmpty else { return [] }
+        mediaRevision &+= 1
+        let expired = mediaByDay.keys.filter { mediaByDay[$0]?.isDisjoint(with: removed) == false }.sorted()
         var updated = data
         var metadataChanged = false
 
         for key in expired {
-            for url in mediaFileURLs(for: key) where Self.fileExists(url) {
-                do {
-                    try FileManager.default.removeItem(at: url)
-                } catch {
-                    Self.logger.error("Không xoá được tệp cũ: \(error.localizedDescription, privacy: .public)")
-                }
-            }
             if var checkIn = updated.checkins[key] {
-                if checkIn.videoFile != nil {
+                if let name = checkIn.videoFile, !Self.fileExists(photosDirectory.appending(component: name)) {
                     checkIn.videoFile = nil
                     metadataChanged = true
                 }
-                if checkIn.checkOut?.videoFile != nil {
+                if let name = checkIn.checkOut?.videoFile, !Self.fileExists(photosDirectory.appending(component: name)) {
                     checkIn.checkOut?.videoFile = nil
                     metadataChanged = true
                 }
@@ -414,18 +434,41 @@ public final class AttendanceStore {
         return expired
     }
 
+    private func expiredMedia(retentionDays: Int, today: Date) -> [DayKey: Set<String>] {
+        let todayStart = calendar.startOfDay(for: today)
+        guard let cutoff = calendar.date(byAdding: .day, value: -retentionDays, to: todayStart),
+              let contents = try? FileManager.default.contentsOfDirectory(atPath: photosDirectory.path(percentEncoded: false)),
+              !contents.isEmpty else { return [:] }
+        let existing = Set(contents)
+        var expired: [DayKey: Set<String>] = [:]
+        var retained = Set<String>()
+        for (key, checkIn) in data.checkins {
+            let names = mediaNames(for: checkIn) + legacyMediaNames(for: key)
+            let present = Set(names.filter(existing.contains))
+            guard !present.isEmpty else { continue }
+            if let day = calendar.date(for: key), day < cutoff {
+                expired[key] = present
+            } else {
+                retained.formUnion(present)
+            }
+        }
+        return expired.compactMapValues { names in
+            let removable = names.subtracting(retained)
+            return removable.isEmpty ? nil : removable
+        }
+    }
+
     private func mediaNames(for checkIn: CheckIn?) -> [String] {
         [checkIn?.photoFile, checkIn?.videoFile, checkIn?.secondaryPhotoFile,
          checkIn?.checkOut?.photoFile, checkIn?.checkOut?.videoFile, checkIn?.checkOut?.secondaryPhotoFile]
             .compactMap { $0 }.filter { !$0.isEmpty }
     }
 
-    private func mediaFileURLs(for key: DayKey) -> [URL] {
-        let names = Set(mediaNames(for: data.checkins[key])).union([
+    private func legacyMediaNames(for key: DayKey) -> [String] {
+        [
             Self.photoFileName(for: key), "\(key)-out.jpg",
             "\(key).mp4", "\(key)-out.mp4", "\(key)-pip.jpg", "\(key)-out-pip.jpg",
-        ])
-        return names.map { photosDirectory.appending(path: $0, directoryHint: .notDirectory) }
+        ]
     }
 
     private func removeMediaIfPresent(_ name: String) {
@@ -516,7 +559,7 @@ public final class AttendanceStore {
 
     private static func photoFileName(for key: DayKey) -> String { "\(key).jpg" }
 
-    static func jpegData(from photo: UIImage, compact: Bool = false) throws -> Data {
+    nonisolated static func jpegData(from photo: UIImage, compact: Bool = false) throws -> Data {
         // `size` tính bằng point; đổi sang pixel thật rồi thu về cạnh dài tối đa (1600px, hoặc 800px khi ảnh nhẹ).
         let maxSide = compact ? compactPhotoSide : maxPhotoSide
         let quality = compact ? compactJpegQuality : jpegQuality

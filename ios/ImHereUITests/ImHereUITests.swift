@@ -64,6 +64,39 @@ final class ImHereUITests: XCTestCase {
 
     #if targetEnvironment(simulator)
     @MainActor
+    func testCameraModeSurvivesDismissalAndRelaunch() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demoData", "YES", "-skyHour", "8", "-tab", "0"]
+        let captureURL = try XCTUnwrap(URL(string: "imin://capture"))
+        let mode = app.buttons["selfie.cameraMode"]
+        let close = app.buttons["selfie.close"]
+
+        app.launch()
+        app.open(captureURL)
+        XCTAssertTrue(mode.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        for _ in 0..<2 where mode.label != "Chế độ camera: Sau" {
+            mode.tap()
+        }
+        XCTAssertEqual(mode.label, "Chế độ camera: Sau")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        app.open(captureURL)
+        XCTAssertTrue(mode.wait(for: \.label, toEqual: "Chế độ camera: Sau", timeout: 5))
+
+        mode.tap()
+        XCTAssertEqual(mode.label, "Chế độ camera: Cả hai")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        app.terminate()
+        app.launch()
+        app.open(captureURL)
+        XCTAssertTrue(mode.wait(for: \.label, toEqual: "Chế độ camera: Cả hai", timeout: 5))
+        mode.tap()
+        XCTAssertEqual(mode.label, "Chế độ camera: Trước")
+    }
+
+    @MainActor
     func testSelfiePhotoRetakeAndConfirmFromDeepLink() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-demoData", "YES", "-skyHour", "8", "-tab", "0"]
@@ -103,11 +136,19 @@ final class ImHereUITests: XCTestCase {
         XCTAssertTrue(shutter.waitForExistence(timeout: 5))
         XCTAssertTrue(shutter.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         XCTAssertTrue(shutter.isHittable)
+        let microphone = app.buttons["selfie.microphone"]
+        XCTAssertEqual(microphone.label, "Bật mic khi quay")
+        microphone.tap()
+        XCTAssertEqual(microphone.label, "Tắt mic khi quay")
         shutter.press(forDuration: 1.3)
 
         let confirm = app.buttons["selfie.confirm"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
         XCTAssertTrue(confirm.label.hasPrefix("Dùng video ra về lúc 18:"))
+        let sound = app.buttons["video.sound"]
+        XCTAssertEqual(sound.label, "Bật tiếng video")
+        sound.tap()
+        XCTAssertEqual(sound.label, "Tắt tiếng video")
         app.buttons["selfie.close"].tap()
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "Hôm nay, đã có mặt lúc 8:12"))

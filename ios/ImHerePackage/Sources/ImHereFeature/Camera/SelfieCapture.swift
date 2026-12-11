@@ -2,11 +2,6 @@ import SwiftUI
 import UIKit
 
 /// Kết quả trả về từ camera: ảnh tĩnh hoặc đường dẫn file video tạm.
-enum CapturedMedia: Sendable {
-    case photo(CapturedPhoto)
-    case video(URL)
-}
-
 struct CapturedPhoto: Sendable {
     let image: UIImage
     var secondary: UIImage?
@@ -20,10 +15,9 @@ struct CapturedPhoto: Sendable {
 }
 
 struct ConfirmedSelfie {
-    let media: CapturedMedia
+    let photo: AttendanceStore.PreparedPhoto
     let stamp: SelfieCaptureContext.Stamp
-    let preparedVideo: VideoProcessor.ExportedVideo?
-    var videoCamera: CameraFacing = .front
+    let video: URL?
 }
 
 enum SelfieCaptureCleanup {

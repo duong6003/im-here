@@ -180,6 +180,16 @@ public enum StreakRules {
             .min()
         guard let earliest else { return (present: 0, required: 0) }
 
+        return monthAttendance(data, monthOf: reference, todayStart: todayStart, earliest: earliest, calendar: calendar)
+    }
+
+    static func monthAttendance(
+        _ data: AttendanceData,
+        monthOf reference: Date,
+        todayStart: Date,
+        earliest: Date,
+        calendar: Calendar
+    ) -> (present: Int, required: Int) {
         let parts = calendar.dateComponents([.year, .month], from: reference)
         guard let year = parts.year,
               let month = parts.month,

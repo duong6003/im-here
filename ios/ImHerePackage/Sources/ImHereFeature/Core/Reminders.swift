@@ -129,7 +129,7 @@ public final class ReminderService {
         }
     }
 
-    /// Xoá mọi lời nhắc đang chờ của app rồi đặt lại theo dữ liệu hiện tại.
+    /// Đồng bộ những lời nhắc đang chờ với dữ liệu hiện tại.
     /// Không xin quyền ở đây: chưa có quyền thì hệ thống tự bỏ qua.
     public func reschedule(
         for data: AttendanceData,
@@ -150,7 +150,11 @@ public final class ReminderService {
 
     private func replaceSchedule(with reminders: [PlannedReminder], calendar: Calendar) async {
         let pending = await center.pendingNotificationRequests()
-        let stale = pending.map(\.identifier).filter { $0.hasPrefix(ReminderPlanner.idPrefix) }
+        let desired = Set(reminders.map(\.id))
+        let existing = Dictionary(uniqueKeysWithValues: pending
+            .filter { $0.identifier.hasPrefix(ReminderPlanner.idPrefix) }
+            .map { ($0.identifier, $0) })
+        let stale = existing.keys.filter { !desired.contains($0) }
         if !stale.isEmpty {
             center.removePendingNotificationRequests(withIdentifiers: stale)
         }
@@ -161,15 +165,27 @@ public final class ReminderService {
         } else {
             alarmIDs = []
         }
+        let replacedByAlarms = alarmIDs.filter { existing[$0] != nil }
+        if !replacedByAlarms.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: Array(replacedByAlarms))
+        }
 
         for reminder in reminders where !alarmIDs.contains(reminder.id) {
             guard self.pendingSchedule == nil else { break }
+            let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: reminder.fireDate)
+            if let request = existing[reminder.id],
+               let trigger = request.trigger as? UNCalendarNotificationTrigger,
+               !trigger.repeats, trigger.dateComponents == parts,
+               request.content.title == "imin", request.content.body == reminder.body,
+               request.content.sound != nil {
+                continue
+            }
+
             let content = UNMutableNotificationContent()
             content.title = "imin"
             content.body = reminder.body
             content.sound = .default
 
-            let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: reminder.fireDate)
             let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
             let request = UNNotificationRequest(identifier: reminder.id, content: content, trigger: trigger)
             do {

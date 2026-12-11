@@ -17,12 +17,12 @@ struct SelfieCaptureView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @AccessibilityFocusState private var reviewFocused: Bool
 
-    @State private var camera = SelfieCameraSession(preview: .init(mode: .front), mode: .front)
-    @State private var modes = SelfieCameraSession.availableModes()
-    @State private var mode: CameraCaptureMode = .front
+    @State private var camera: SelfieCameraSession
+    @State private var modes: [CameraCaptureMode]
+    @State private var mode: CameraCaptureMode
     @State private var dualPrimary: CameraFacing = .front
     @AppStorage("cameraPiPCorner") private var preferredPiPCorner: PiPCorner = .topLeading
-    @State private var pipCorner: PiPCorner = .topLeading
+    @State private var pipCorner: PiPCorner
     @State private var draggingPiP = false
     @State private var cameraNotice: String?
     @State private var noticeRevision = 0
@@ -37,6 +37,9 @@ struct SelfieCaptureView: View {
     @State private var operation: Task<Void, Never>?
     @State private var exporting = false
     @State private var error: String?
+    @State private var microphoneEnabled = false
+    @State private var requestingMicrophone = false
+    @State private var showsMicrophonePermission = false
     @State private var flash: Double = 0
     @State private var focusPoint: CGPoint?
     @State private var shotCount = 0
@@ -47,13 +50,43 @@ struct SelfieCaptureView: View {
 
     @State private var timeOrigin = ContinuousClock.now
 
+    private static var cameraModeKey: String {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "demoData") { return "demoCameraCaptureMode" }
+        #endif
+        return "cameraCaptureMode"
+    }
+
+    init(
+        context: SelfieCaptureContext,
+        onConfirm: @escaping (ConfirmedSelfie) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.context = context
+        self.onConfirm = onConfirm
+        self.onCancel = onCancel
+
+        let availableModes = SelfieCameraSession.availableModes()
+        let defaults = UserDefaults.standard
+        let savedMode = defaults.string(forKey: Self.cameraModeKey).flatMap(CameraCaptureMode.init(rawValue:))
+        let initialMode = savedMode.flatMap { availableModes.contains($0) ? $0 : nil }
+            ?? availableModes.first ?? .front
+        let savedCorner = defaults.string(forKey: "cameraPiPCorner").flatMap(PiPCorner.init(rawValue:))
+        _mode = State(initialValue: initialMode)
+        _modes = State(initialValue: availableModes)
+        _camera = State(initialValue: SelfieCameraSession(preview: .init(mode: initialMode), mode: initialMode))
+        _pipCorner = State(initialValue: savedCorner ?? .topLeading)
+    }
+
     private var now: Duration { ContinuousClock.now - timeOrigin }
     private var videoLimit: Duration { .seconds(VideoProcessor.maxDurationSeconds) }
     private var secondsLimit: Int { Int(VideoProcessor.maxDurationSeconds) }
     private var wantsSession: Bool {
         !closing && !flow.isReview && scenePhase != .background && flow.phase != .unavailable(.sessionFailed)
     }
-    private var canCapture: Bool { sessionReady && !interrupted && !closing && !draggingPiP && scenePhase == .active }
+    private var canCapture: Bool {
+        sessionReady && !interrupted && !closing && !draggingPiP && !requestingMicrophone && scenePhase == .active
+    }
     private var primary: CameraFacing { mode == .dual ? dualPrimary : videoFacing }
     private var videoFacing: CameraFacing { mode == .back ? .back : .front }
     private var viewfinderFacing: CameraFacing { isRecording ? videoFacing : primary }
@@ -90,6 +123,12 @@ struct SelfieCaptureView: View {
         .preferredColorScheme(sky.isDark ? .dark : .light)
         .interactiveDismissDisabled()
         .accessibilityAction(.escape) { if !exporting && !isRecording { close() } }
+        .alert("Cần quyền mic", isPresented: $showsMicrophonePermission) {
+            Button("Mở Cài đặt", action: openSettings)
+            Button("Để sau", role: .cancel) {}
+        } message: {
+            Text("Cho phép imin dùng mic để quay video có tiếng.")
+        }
         .task(id: SessionDemand(runs: wantsSession, revision: sessionRevision)) { await updateSession() }
         .task(id: noticeRevision) {
             guard cameraNotice != nil else { return }
@@ -234,6 +273,7 @@ struct SelfieCaptureView: View {
             mode = selected
             dualPrimary = .front
         }
+        UserDefaults.standard.set(selected.rawValue, forKey: Self.cameraModeKey)
         sessionRevision += 1
         modeChanges += 1
         showCameraNotice(selected.label)
@@ -471,6 +511,7 @@ struct SelfieCaptureView: View {
                     isRecording: isRecording,
                     secondsLimit: secondsLimit,
                     isDual: mode == .dual,
+                    includesAudio: microphoneEnabled,
                     onTap: shutterTap,
                     onHold: { beginRecording(handsFree: false) },
                     onRelease: { if flow.recording?.handsFree == false { endRecording() } },
@@ -479,7 +520,52 @@ struct SelfieCaptureView: View {
             }
             .frame(width: 88, height: 88)
             .opacity(canCapture ? 1 : 0.45)
+            .frame(maxWidth: .infinity)
+            .overlay(alignment: .trailing) {
+                microphoneButton.padding(.trailing, 12)
+            }
         }
+    }
+
+    private var microphoneButton: some View {
+        Button(action: toggleMicrophone) {
+            Image(systemName: microphoneEnabled ? "mic.fill" : "mic.slash.fill")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(microphoneEnabled ? sky.accent : sky.ink)
+                .frame(width: 44, height: 44)
+                .glassPill(interactive: true)
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .disabled(!canCapture || isBusy)
+        .opacity(canCapture && !isBusy ? 1 : 0.45)
+        .accessibilityLabel(microphoneEnabled ? "Tắt mic khi quay" : "Bật mic khi quay")
+        .accessibilityIdentifier("selfie.microphone")
+    }
+
+    private func toggleMicrophone() {
+        if microphoneEnabled {
+            microphoneEnabled = false
+            return
+        }
+        #if targetEnvironment(simulator)
+        microphoneEnabled = true
+        #else
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            microphoneEnabled = true
+        case .notDetermined:
+            requestingMicrophone = true
+            Task {
+                let granted = await AVCaptureDevice.requestAccess(for: .audio)
+                guard !closing else { return }
+                requestingMicrophone = false
+                microphoneEnabled = granted
+                showsMicrophonePermission = !granted
+            }
+        default:
+            showsMicrophonePermission = true
+        }
+        #endif
     }
 
     private var shutterInstruction: String {
@@ -564,6 +650,7 @@ extension SelfieCaptureView {
         if mode == .dual, let fallback = modes.first {
             modes.removeAll { $0 == .dual }
             mode = fallback
+            UserDefaults.standard.set(fallback.rawValue, forKey: Self.cameraModeKey)
             sessionRevision += 1
             showCameraNotice("Cả hai camera chưa sẵn sàng")
             AccessibilityNotification.Announcement("Cả hai camera chưa sẵn sàng").post()
@@ -651,13 +738,26 @@ extension SelfieCaptureView {
     }
 
     private func beginRecording(handsFree: Bool) {
-        guard canCapture, !isBusy, flow.beginRecording(at: now, handsFree: handsFree) else { return }
+        guard canCapture, !isBusy else { return }
+        #if !targetEnvironment(simulator)
+        if microphoneEnabled, AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
+            microphoneEnabled = false
+            showsMicrophonePermission = true
+            return
+        }
+        #endif
+        guard flow.beginRecording(at: now, handsFree: handsFree) else { return }
         error = nil
         recordCount += 1
         AccessibilityNotification.Announcement("Bắt đầu quay video \(secondsLimit) giây").post()
         #if !targetEnvironment(simulator)
         let stamp = stamp()
-        runCapture("recordMovie") { try await recordMovie(stamp) }
+        let includeAudio = microphoneEnabled
+        let failureMessage = includeAudio ? "Không quay được video có tiếng. Bạn có thể tắt mic rồi thử lại."
+            : "Không quay được video. Thử lại nhé."
+        runCapture("recordMovie", failureMessage: failureMessage) {
+            try await recordMovie(stamp, includeAudio: includeAudio)
+        }
         #endif
     }
 
@@ -689,7 +789,10 @@ extension SelfieCaptureView {
         #endif
     }
 
-    private func runCapture(_ event: String, _ capture: @escaping () async throws -> Void) {
+    private func runCapture(
+        _ event: String, failureMessage: String = "Không chụp được. Thử lại nhé.",
+        _ capture: @escaping () async throws -> Void
+    ) {
         error = nil
         operation = Task {
             defer { operation = nil }
@@ -702,7 +805,7 @@ extension SelfieCaptureView {
                 CameraDiagnostics.log(event, error: error)
                 guard !Task.isCancelled, !closing else { return }
                 flow.reset()
-                report("Không chụp được. Thử lại nhé.")
+                report(failureMessage)
             }
         }
     }
@@ -735,11 +838,11 @@ extension SelfieCaptureView {
     }
 
     #if !targetEnvironment(simulator)
-    private func recordMovie(_ stamp: SelfieCaptureContext.Stamp) async throws {
+    private func recordMovie(_ stamp: SelfieCaptureContext.Stamp, includeAudio: Bool) async throws {
         let url = SelfieReview.temporaryMovieURL()
         defer { if review?.video?.url != url { SelfieCaptureCleanup.removeIfTemporary(url) } }
         do {
-            try await camera.record(to: url) {
+            try await camera.record(to: url, includeAudio: includeAudio) {
                 Task { @MainActor in
                     if flow.recording?.stoppedAt != nil || !canCapture {
                         await camera.stopMovie()
@@ -775,6 +878,7 @@ extension SelfieCaptureView {
             to: url,
             durationSeconds: duration / .seconds(1),
             palette: stamp.isCheckOut ? SimulatorVideo.eveningIndigo : SimulatorVideo.warmMorning,
+            includeAudio: microphoneEnabled,
             stillImage: videoFacing == .back ? simulatorScene?.cgImage : nil
         )
         try await showMovie(url, duration: SelfieReview.movieDuration(url), stamp: stamp)
@@ -785,11 +889,12 @@ extension SelfieCaptureView {
     #endif
 
     private func showMovie(_ url: URL, duration: Double, stamp: SelfieCaptureContext.Stamp) async throws {
+        let hasAudio = try await VideoProcessor.hasAudio(url)
         let image = try await VideoProcessor.generateThumbnail(from: url)
         try Task.checkCancellation()
         finishedCount += 1
         let poster = CapturedPhoto(image: SelfieFraming.cropPhoto(image), primaryCamera: videoFacing)
-        showReview(SelfieReview(stamp: stamp, photo: poster, video: .init(url: url, duration: duration)))
+        showReview(SelfieReview(stamp: stamp, photo: poster, video: .init(url: url, duration: duration, hasAudio: hasAudio)))
         AccessibilityNotification.Announcement("Đã quay xong, xem lại video").post()
     }
 
@@ -805,37 +910,38 @@ extension SelfieCaptureView {
     private func confirm(_ item: SelfieReview) {
         guard !exporting && !closing else { return }
         acceptedCount += 1
-        guard let video = item.video else {
-            closing = true
-            if item.photo.secondary != nil { preferredPiPCorner = item.photo.corner }
-            onConfirm(ConfirmedSelfie(media: .photo(item.photo), stamp: item.stamp, preparedVideo: nil))
-            return
-        }
-
         exporting = true
         error = nil
         let compact = store.data.compactPhotos
         operation = Task {
+            var exportedURL: URL?
             defer {
+                if let exportedURL { SelfieCaptureCleanup.removeIfTemporary(exportedURL) }
                 if closing && Task.isCancelled { clearReview() }
                 exporting = false
                 operation = nil
             }
             do {
-                let prepared = try await VideoProcessor.export(sourceURL: video.url, compact: compact, cropToSelfie: true)
-                guard !Task.isCancelled, !closing else {
-                    SelfieCaptureCleanup.removeIfTemporary(prepared.tempURL)
-                    return
+                var photo = item.photo
+                if let video = item.video {
+                    let exported = try await VideoProcessor.export(
+                        sourceURL: video.url, compact: compact, cropToSelfie: true, includeAudio: video.hasAudio
+                    )
+                    exportedURL = exported.tempURL
+                    photo = CapturedPhoto(image: exported.thumbnail, primaryCamera: photo.primaryCamera)
                 }
+                let encoded = try await AttendanceStore.preparePhoto(photo, compact: compact)
+                guard !Task.isCancelled, !closing else { return }
                 closing = true
-                onConfirm(ConfirmedSelfie(
-                    media: .video(prepared.tempURL), stamp: item.stamp,
-                    preparedVideo: prepared, videoCamera: item.photo.primaryCamera
-                ))
+                if photo.secondary != nil { preferredPiPCorner = photo.corner }
+                let capture = ConfirmedSelfie(photo: encoded, stamp: item.stamp, video: exportedURL)
+                exportedURL = nil
+                onConfirm(capture)
             } catch {
                 guard !Task.isCancelled, !closing else { return }
-                CameraDiagnostics.log("Export captured video", error: error)
-                report("Không xuất được video. Thử lưu lại hoặc chụp ảnh nhé.")
+                CameraDiagnostics.log("Prepare captured media", error: error)
+                report(item.video == nil ? "Không lưu được ảnh. Thử lại nhé."
+                    : "Không xuất được video. Thử lưu lại hoặc chụp ảnh nhé.")
             }
         }
     }
