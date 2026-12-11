@@ -38,11 +38,28 @@ import Testing
     #expect(try await asset.loadTracks(withMediaType: .audio).isEmpty)
 }
 
+@Test func dualMovieStartsAfterAnIsolatedInsetFrame() async throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).mov")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try await DualMovieFixture().record(to: url, insetStartupGap: true)
+
+    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+    generator.requestedTimeToleranceBefore = .zero
+    generator.requestedTimeToleranceAfter = .zero
+    let firstFrame = try await generator.image(at: .zero).image
+    let placement = PhotoPiPStyle.camera.rect(in: DualMovieFrame.size, corner: .bottomTrailing)
+    let center = CGRect(x: Int(placement.midX), y: Int(DualMovieFrame.size.height - placement.midY), width: 1, height: 1)
+    var pixel = [UInt8](repeating: 0, count: 4)
+    CIContext().render(CIImage(cgImage: firstFrame), toBitmap: &pixel, rowBytes: 4, bounds: center,
+                       format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+    #expect(pixel[1] > pixel[0], "The saved clip starts with the running inset feed after the startup gap")
+}
+
 private actor DualMovieFixture {
     private let queue = DispatchSerialQueue(label: "imin.dual-camera-fixture")
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
-    func record(to url: URL) async throws {
+    func record(to url: URL, insetStartupGap: Bool = false) async throws {
         let front = AVCaptureVideoDataOutput()
         let back = AVCaptureVideoDataOutput()
         let recorder = try DualMovieRecorder(
@@ -50,11 +67,16 @@ private actor DualMovieFixture {
         )
         let main = try makePixels(color: .blue)
         let inset = try makePixels(color: .red)
+        let runningInset = insetStartupGap ? try makePixels(color: .green) : inset
         let frames = Task {
             defer { recorder.stop() }
             for index in 0..<24 {
                 let time = CMTime(value: Int64(index), timescale: 30)
-                recorder.consume(try sample(buffer: inset, at: time), from: back)
+                if index == 0 {
+                    recorder.consume(try sample(buffer: inset, at: time), from: back)
+                } else if !insetStartupGap || index >= 7 {
+                    recorder.consume(try sample(buffer: runningInset, at: time), from: back)
+                }
                 recorder.consume(try sample(buffer: main, at: time), from: front)
                 try await Task.sleep(for: .milliseconds(25))
             }

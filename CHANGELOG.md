@@ -33,6 +33,7 @@ All notable changes to imin are documented here. This project follows [Keep a Ch
 ### Fixed
 
 - Refresh iOS photo cards when the first saved thumbnail becomes available during the same app session.
+- Start iOS dual-camera clips after both feeds deliver consecutive frames, avoiding the startup freeze from an isolated inset frame.
 
 ## [0.1.0] - 2026-12-11
 

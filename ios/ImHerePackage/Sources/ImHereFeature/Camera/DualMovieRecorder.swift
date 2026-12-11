@@ -56,6 +56,8 @@ final class DualMovieRecorder: NSObject, @unchecked Sendable,
     private var lastFrame: CMTime?
     private var frameDuration = CMTime(value: 1, timescale: 30)
     private var insetFrame: (pixels: CVPixelBuffer, time: CMTime)?
+    private var startupPair: (main: CMTime, inset: CMTime)?
+    private var rendererPrepared = false
 
     init(
         url: URL, primary: AVCaptureVideoDataOutput, secondary: AVCaptureVideoDataOutput,
@@ -153,26 +155,34 @@ final class DualMovieRecorder: NSObject, @unchecked Sendable,
         }
         // The cameras can start at different phases. Use the newest inset within a few frames.
         guard let inset = insetFrame, abs((time - inset.time).seconds) <= 0.15 else { return }
-        appendFrame(main: pixels, inset: inset.pixels, time: time, duration: sample.duration)
+        appendFrame(main: pixels, inset: inset.pixels, time: time, insetTime: inset.time, duration: sample.duration)
     }
 
-    private func appendFrame(main: CVPixelBuffer, inset: CVPixelBuffer, time: CMTime, duration: CMTime) {
+    private func appendFrame(main: CVPixelBuffer, inset: CVPixelBuffer, time: CMTime, insetTime: CMTime, duration: CMTime) {
         if let firstFrame, time >= firstFrame + limit {
             stop()
             return
         }
-        guard lastFrame.map({ $0 < time }) ?? true else { return }
-        if firstFrame == nil {
+        guard lastFrame.map({ $0 < time }) ?? true, picture.isReadyForMoreMediaData else { return }
+
+        let isFirstFrame = firstFrame == nil
+        if isFirstFrame {
+            if !rendererPrepared {
+                prepareRenderer(main: main, inset: inset)
+                rendererPrepared = true
+            }
+            guard hasSteadyStartup(main: time, inset: insetTime) else { return }
             writer.startSession(atSourceTime: time)
-            firstFrame = time
         }
-        guard picture.isReadyForMoreMediaData else { return }
         guard let pool = buffers.pixelBufferPool else {
             fail("dual movie pixel buffer pool")
             return
         }
         var result: CVPixelBuffer?
-        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &result) == kCVReturnSuccess, let result else { return }
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &result) == kCVReturnSuccess, let result else {
+            if isFirstFrame { fail("allocate first dual video frame") }
+            return
+        }
         let image = DualMovieFrame.composite(main: CIImage(cvPixelBuffer: main),
                                             inset: CIImage(cvPixelBuffer: inset), corner: corner)
         context.render(image, to: result, bounds: image.extent, colorSpace: colorSpace)
@@ -180,9 +190,39 @@ final class DualMovieRecorder: NSObject, @unchecked Sendable,
             fail("append dual video frame")
             return
         }
-        if lastFrame == nil { started() }
         if duration.isNumeric, duration > .zero { frameDuration = duration }
         lastFrame = time
+        if isFirstFrame {
+            firstFrame = time
+            started()
+        }
+    }
+
+    private func hasSteadyStartup(main: CMTime, inset: CMTime) -> Bool {
+        // Allow two frame intervals at the session's 30 fps, plus delivery jitter.
+        let gap = CMTime(value: 3, timescale: 40)
+        guard CMTimeAbsoluteValue(main - inset) <= gap else {
+            startupPair = nil
+            return false
+        }
+        let previous = startupPair
+        guard previous.map({ $0.inset < inset && $0.main < main }) ?? true else { return false }
+        startupPair = (main, inset)
+        guard let previous else { return false }
+        return main - previous.main <= gap && inset - previous.inset <= gap
+    }
+
+    private func prepareRenderer(main: CVPixelBuffer, inset: CVPixelBuffer) {
+        let image = DualMovieFrame.composite(main: CIImage(cvPixelBuffer: main),
+                                            inset: CIImage(cvPixelBuffer: inset), corner: corner)
+        var scratch: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary
+        guard CVPixelBufferCreate(nil, Int(image.extent.width), Int(image.extent.height),
+                                  kCVPixelFormatType_32BGRA, attributes, &scratch) == kCVReturnSuccess,
+              let scratch else { return }
+        let destination = CIRenderDestination(pixelBuffer: scratch)
+        destination.colorSpace = colorSpace
+        try? context.prepareRender(image, from: image.extent, to: destination, at: .zero)
     }
 
     private func fail(_ event: String) {
