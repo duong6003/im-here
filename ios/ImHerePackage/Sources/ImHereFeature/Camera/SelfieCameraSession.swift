@@ -116,6 +116,18 @@ actor SelfieCameraSession {
     private var capturingPhoto = false
     private var movieDelegate: MovieDelegate?
     private var dualMovie: DualMovieRecorder?
+    private var preparedDualVideo: DualVideoOutputs?
+
+    private struct DualVideoOutputs {
+        let front = AVCaptureVideoDataOutput()
+        let back = AVCaptureVideoDataOutput()
+
+        var all: [AVCaptureOutput] { [front, back] }
+
+        subscript(facing: CameraFacing) -> AVCaptureVideoDataOutput {
+            facing == .front ? front : back
+        }
+    }
 
     private final class Camera {
         let device: AVCaptureDevice
@@ -237,6 +249,8 @@ actor SelfieCameraSession {
                     }
                 }
                 guard multiCam.hardwareCost <= 1 else { throw Failure.configuration("MultiCam hardware budget") }
+                // Attach video outputs before the live preview starts to avoid reconfiguring it at the shutter.
+                prepareDualVideoOutputs(in: multiCam)
             } else {
                 guard let device = Self.device(for: movieFacing) else { throw Failure.missingCamera }
                 if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
@@ -249,6 +263,7 @@ actor SelfieCameraSession {
     }
 
     private func clearGraph() {
+        preparedDualVideo = nil
         for facing in [CameraFacing.front, .back] { preview.layer(for: facing).session = nil }
         for connection in session.connections { session.removeConnection(connection) }
         for output in session.outputs { session.removeOutput(output) }
@@ -334,7 +349,8 @@ actor SelfieCameraSession {
         guard !capturingPhoto, movieDelegate == nil, dualMovie == nil else { return }
         let angle = ((angle / 90).rounded() * 90).truncatingRemainder(dividingBy: 360)
         let movie = facing == (mode == .back ? .back : .front) ? movies.connection(with: .video) : nil
-        for connection in [camera.layer.connection, camera.photos.connection(with: .video), movie].compactMap({ $0 }) {
+        let preparedVideo = preparedDualVideo?[facing].connection(with: .video)
+        for connection in [camera.layer.connection, camera.photos.connection(with: .video), movie, preparedVideo].compactMap({ $0 }) {
             if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
         }
     }
@@ -449,16 +465,33 @@ actor SelfieCameraSession {
               !capturingPhoto, dualMovie == nil else {
             throw Failure.capture("dual camera not ready")
         }
-        let mainOutput = AVCaptureVideoDataOutput()
-        let insetOutput = AVCaptureVideoDataOutput()
+        let prepared = preparedDualVideo
         let audioOutput = includeAudio ? AVCaptureAudioDataOutput() : nil
-        let microphone = try configureDualMovie(mainOutput, insetOutput, primary: primary, audio: audioOutput)
+        let outputs: DualVideoOutputs
+        let microphone: AVCaptureDeviceInput?
+        if let prepared {
+            outputs = prepared
+            microphone = try audioOutput.map(addDualMovieAudio)
+        } else {
+            outputs = DualVideoOutputs()
+            microphone = try configureDualMovie(outputs, audio: audioOutput)
+        }
         defer {
             dualMovie = nil
-            restoreDualPhotoOutputs(removing: [mainOutput, insetOutput, audioOutput].compactMap { $0 }, microphone: microphone)
+            if prepared == nil {
+                restoreDualPhotoOutputs(removing: outputs.all + [audioOutput].compactMap { $0 }, microphone: microphone)
+            } else {
+                if let audioOutput, let microphone {
+                    session.beginConfiguration()
+                    session.removeOutput(audioOutput)
+                    session.removeInput(microphone)
+                    session.commitConfiguration()
+                }
+                refreshRotation()
+            }
         }
 
-        let recorder = try DualMovieRecorder(url: url, primary: mainOutput, secondary: insetOutput,
+        let recorder = try DualMovieRecorder(url: url, primary: outputs[primary], secondary: outputs[primary.other],
                                              audio: audioOutput, corner: corner, started: started)
         try Task.checkCancellation()
         dualMovie = recorder
@@ -476,40 +509,64 @@ actor SelfieCameraSession {
         try await recorder.finish()
     }
 
-    private func configureDualMovie(
-        _ main: AVCaptureVideoDataOutput, _ inset: AVCaptureVideoDataOutput,
-        primary: CameraFacing, audio: AVCaptureAudioDataOutput?
-    ) throws -> AVCaptureDeviceInput? {
+    private func prepareDualVideoOutputs(in multiCam: AVCaptureMultiCamSession) {
+        let outputs = DualVideoOutputs()
+        do {
+            try connectDualVideoOutputs(outputs)
+            guard multiCam.hardwareCost <= 1 else { throw Failure.configuration("combined dual video and photo hardware budget") }
+            preparedDualVideo = outputs
+        } catch {
+            // Keep the photo graph usable on devices that can't run all outputs together.
+            for output in outputs.all where session.outputs.contains(output) { session.removeOutput(output) }
+            CameraDiagnostics.log("Use on-demand dual video outputs", error: error, level: .info)
+        }
+    }
+
+    private func connectDualVideoOutputs(_ outputs: DualVideoOutputs) throws {
+        for facing in [CameraFacing.front, .back] {
+            guard let camera = cameras[facing], let port = camera.videoPort else { throw Failure.missingCamera }
+            let output = outputs[facing]
+            output.alwaysDiscardsLateVideoFrames = true
+            if output.availableVideoPixelFormatTypes.contains(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) {
+                output.videoSettings = [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                ]
+            }
+            try addOutput(output, port: port, facing: facing)
+            let angle = ((camera.desiredRotation / 90).rounded() * 90).truncatingRemainder(dividingBy: 360)
+            if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(angle) {
+                connection.videoRotationAngle = angle
+            }
+        }
+    }
+
+    private func addDualMovieAudio(_ audio: AVCaptureAudioDataOutput) throws -> AVCaptureDeviceInput {
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        guard session.canAddOutput(audio) else { throw Failure.configuration("dual video audio output") }
+        session.addOutputWithNoConnections(audio)
+        do {
+            return try connectMicrophone(to: audio)
+        } catch {
+            session.removeOutput(audio)
+            throw error
+        }
+    }
+
+    private func configureDualMovie(_ outputs: DualVideoOutputs, audio: AVCaptureAudioDataOutput?) throws -> AVCaptureDeviceInput? {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         for camera in cameras.values { session.removeOutput(camera.photos) }
         var microphone: AVCaptureDeviceInput?
         do {
-            for (facing, output) in [(primary, main), (primary.other, inset)] {
-                guard let camera = cameras[facing], let port = camera.videoPort else { throw Failure.missingCamera }
-                output.alwaysDiscardsLateVideoFrames = true
-                if output.availableVideoPixelFormatTypes.contains(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) {
-                    output.videoSettings = [
-                        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                    ]
-                }
-                try addOutput(output, port: port, facing: facing)
-                let angle = (camera.desiredRotation / 90).rounded() * 90
-                if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(angle) {
-                    connection.videoRotationAngle = angle
-                }
-            }
-            if let audio {
-                guard session.canAddOutput(audio) else { throw Failure.configuration("dual video audio output") }
-                session.addOutputWithNoConnections(audio)
-                microphone = try connectMicrophone(to: audio)
-            }
+            try connectDualVideoOutputs(outputs)
+            microphone = try audio.map(addDualMovieAudio)
             if let multiCam = session as? AVCaptureMultiCamSession, multiCam.hardwareCost > 1 {
                 throw Failure.configuration("dual video hardware budget")
             }
             return microphone
         } catch {
-            restoreDualPhotoOutputs(removing: [main, inset, audio].compactMap { $0 }, microphone: microphone)
+            restoreDualPhotoOutputs(removing: outputs.all + [audio].compactMap { $0 }, microphone: microphone)
             throw error
         }
     }

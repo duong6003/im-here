@@ -638,6 +638,7 @@ get_sim_app_path_name_ws({
 
 ## Performance
 
+- For iOS front-and-rear recording changes or startup stutter, read [Dual-camera startup](../docs/ios-dual-camera-startup.md) before editing the capture session.
 - Use .id() modifier sparingly as it forces view recreation
 - Implement Equatable on models to optimize SwiftUI diffing
 - Use LazyVStack/LazyHStack for large lists
