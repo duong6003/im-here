@@ -40,12 +40,12 @@ struct SelfieImage<Missing: View>: View {
             }
         }
         .task(id: key) {
-            guard cache.cached(key) == nil else { return }
             guard let url = photoURL else {
                 loaded = Loaded(key: key, image: nil)
                 return
             }
             let image = await cache.image(at: url, key: key, size: size)
+            guard !Task.isCancelled else { return }
             loaded = Loaded(key: key, image: image)
         }
     }

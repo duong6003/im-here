@@ -4,9 +4,10 @@ import Foundation
 /// Dữ liệu mẫu cho chế độ `-demoData YES` (DEBUG): lưu trong thư mục tạm riêng, không đụng dữ liệu thật.
 @MainActor
 enum DemoData {
-    /// Trạng thái hôm nay khi truyền `-demoToday in|out`.
+    /// Trạng thái hôm nay khi truyền `-demoToday in|out|empty`.
     enum TodayMode: String, Sendable {
         case none
+        case empty
         case checkedIn = "in"
         case checkedOut = "out"
 
@@ -47,6 +48,7 @@ enum DemoData {
         let directory = FileManager.default.temporaryDirectory
             .appending(path: "ImHereDemo-\(UUID().uuidString)", directoryHint: .isDirectory)
         let store = AttendanceStore(rootDirectory: directory, calendar: calendar, backupDefaults: backupDefaults)
+        if todayMode == .empty { return store }
         let todayStart = calendar.startOfDay(for: now)
 
         // Thu thập 28 ngày làm việc gần nhất trước hôm nay (mới → cũ).
@@ -103,7 +105,7 @@ enum DemoData {
         }
 
         switch todayMode {
-        case .none:
+        case .none, .empty:
             break
         case .checkedIn:
             let inTime = calendar.date(bySettingHour: 8, minute: 12, second: 0, of: todayStart) ?? now

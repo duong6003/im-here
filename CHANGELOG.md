@@ -28,6 +28,10 @@ All notable changes to imin are documented here. This project follows [Keep a Ch
 - Encode iOS capture JPEGs before committing them, scan the media directory once for retention, and preserve files still referenced by a retained day.
 - Share Android widget data across instances and schedule widget refreshes separately from reminder delivery. Reuse pending iOS notification requests when their contents and schedule match.
 
+### Fixed
+
+- Refresh iOS photo cards when the first saved thumbnail becomes available during the same app session.
+
 ## [0.1.0] - 2026-12-11
 
 ### Added

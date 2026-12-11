@@ -18,6 +18,7 @@ final class ThumbnailCache {
 
     /// Tăng mỗi khi chụp lại để buộc ảnh cũ không hiện lại (vì chụp lại ảnh vào giữ nguyên giờ đến).
     private(set) var revisions: [String: Int] = [:]
+    private var primingRevision = 0
 
     @ObservationIgnored
     private let cache: NSCache<NSString, UIImage> = {
@@ -68,7 +69,9 @@ final class ThumbnailCache {
     }
 
     func cached(_ key: String) -> UIImage? {
-        cache.object(forKey: key as NSString)
+        // A view may have rendered before the asynchronous prime filled the cache.
+        _ = primingRevision
+        return cache.object(forKey: key as NSString)
     }
 
     /// Ảnh thu nhỏ từ file; `nil` nếu thiếu file hoặc không đọc được.
@@ -96,7 +99,9 @@ final class ThumbnailCache {
         let image = await Task.detached(priority: .userInitiated) {
             Self.downscale(photo, maxSide: maxSide)
         }.value
-        if let image { store(image, key: key) }
+        guard let image else { return }
+        store(image, key: key)
+        primingRevision &+= 1
     }
 
     private func store(_ image: UIImage, key: String) {
