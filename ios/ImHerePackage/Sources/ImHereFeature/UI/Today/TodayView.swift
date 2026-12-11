@@ -15,7 +15,6 @@ struct TodayView: View {
     /// Tăng khi app được mở từ widget: mở camera như khi giữ thẻ đủ 1 giây.
     var captureRequest = 0
     var onFirstCheckIn: () -> Void = {}
-    var onOpenSettings: () -> Void = {}
 
     @Namespace private var detailNamespace
     @Namespace private var cameraNamespace
@@ -162,12 +161,6 @@ struct TodayView: View {
                             .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                         }
 
-                        if state.kind == .firstDay {
-                            firstDayScheduleHint
-                                .padding(.horizontal, 22)
-                                .padding(.top, 8)
-                        }
-
                         Spacer(minLength: care == nil ? 38 : 14)
 
                         FilmStrip(
@@ -248,25 +241,6 @@ struct TodayView: View {
                 bounceCount: flameBounceCount
             )
         }
-    }
-
-    /// P1-10: ngày đầu hiện dòng nhỏ "Giờ vào 9:00 · Đổi" mở tab Cài đặt.
-    private var firstDayScheduleHint: some View {
-        let start = DayText.clock(hour: store.data.workStartHour, minute: store.data.workStartMinute)
-        return Button(action: onOpenSettings) {
-            HStack(spacing: 4) {
-                Text("Giờ vào \(start) ·")
-                    .foregroundStyle(sky.inkSecondary)
-                Text("Đổi")
-                    .foregroundStyle(sky.ink)
-                    .underline()
-            }
-            .font(.footnote.weight(.medium))
-            .frame(minHeight: 44, alignment: .leading)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Giờ vào làm \(start), đổi trong Cài đặt")
     }
 
     private func footerSection(state: TodayState) -> some View {

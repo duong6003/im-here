@@ -85,8 +85,7 @@ public struct ContentView: View {
             Tab("Hôm nay", systemImage: "sun.max.fill", value: 0) {
                 TodayView(
                     captureRequest: captureRequest,
-                    onFirstCheckIn: requestNotificationsAndReschedule,
-                    onOpenSettings: { tab = 2 }
+                    onFirstCheckIn: requestNotificationsAndReschedule
                 )
             }
             Tab("Lịch sử", systemImage: "square.grid.3x3.fill", value: 1) {

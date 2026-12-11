@@ -163,7 +163,6 @@ internal fun TodayScreen(
     onCaptureAnimated: () -> Unit,
     onFirstCheckIn: () -> Unit,
     onOpenPhoto: (DayKey, PhotoKind) -> Unit,
-    onSchedule: () -> Unit,
     onHold: () -> Unit,
     onAction: (TodayState.Action) -> Unit,
 ) {
@@ -259,13 +258,6 @@ internal fun TodayScreen(
                 } else null
                 WorkdayCard(data, state, entry, now, zone, companion, statusOverride, checkIn != null)
                 TodayCarePrompt(snapshot, now, zone, companion)
-                if (state.kind == TodayState.Kind.firstDay) {
-                    Box(Modifier.heightIn(min = 48.dp).clickable(enabled = enabled, role = Role.Button, onClick = onSchedule)
-                        .padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
-                        Text("Giờ vào ${DayText.clock(data.workStartHour, data.workStartMinute)} · Đổi",
-                            color = LocalSky.current.accentText, style = SkyText.footnote)
-                    }
-                }
             }
 
             key(day) {

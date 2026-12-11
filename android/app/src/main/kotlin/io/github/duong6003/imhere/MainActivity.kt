@@ -415,7 +415,6 @@ private fun AttendanceApp(
                                                         }
                                                     },
                                                     onOpenPhoto = ::openDay,
-                                                    onSchedule = { tab = AppTab.Settings },
                                                     onHold = { if (!transitioning) openTodayCamera() },
                                                     onAction = { action ->
                                                         attendance.save("Không lưu được thay đổi. Thử lại nhé.", {

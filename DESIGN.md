@@ -109,7 +109,7 @@ Trên → dưới:
 | Đã ra | "Trọn vẹn một ngày" | xấp 2 ảnh + "8:12 → 17:45" + "Hôm nay · 2 ảnh" | ẩn ("Kỷ lục N ngày") |
 | Đã đánh dấu nghỉ | "Nghỉ ngơi đi, streak vẫn giữ" | thẻ kính + `moon.zzz.fill` "Nghỉ" | "Huỷ ngày nghỉ" |
 | Không phải ngày làm | "Hôm nay được nghỉ" | thẻ kính khung ngắm, vẫn giữ được (tự tính tăng ca) | "Hôm nay tăng ca" |
-| Lần đầu dùng | "Ngày đầu tiên. Giữ thẻ để bắt đầu" | khung ngắm, không có thẻ cũ bên trái | ẩn (gợi ý đổi giờ vào) |
+| Lần đầu dùng | "Ngày đầu tiên. Giữ thẻ để bắt đầu" | khung ngắm, không có thẻ cũ bên trái | ẩn |
 
 ### Lịch sử
 1. **Hàng tiêu đề:** `"Lịch sử"` bên trái + pill kính streak bên phải (`"5 ngày · Kỷ lục 21"`), dùng cùng ngọn lửa với Hôm nay.

@@ -29,6 +29,7 @@ All notable changes to imin are documented here. This project follows [Keep a Ch
 - Encode iOS capture JPEGs before committing them, scan the media directory once for retention, and preserve files still referenced by a retained day.
 - Share Android widget data across instances and schedule widget refreshes separately from reminder delivery. Reuse pending iOS notification requests when their contents and schedule match.
 - Animate the glass selection across Android's three tabs and transition the page content without losing each tab's state. Use fades and a stationary selection change when Reduce Motion is on.
+- Remove the duplicate work-start shortcut from Today on iOS and Android. Edit work hours in Settings.
 
 ### Fixed
 
