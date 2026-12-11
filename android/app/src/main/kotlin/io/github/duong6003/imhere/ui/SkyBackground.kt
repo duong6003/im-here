@@ -15,9 +15,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.core.graphics.createBitmap
 import java.time.LocalTime
 import kotlin.math.cos
 import kotlin.math.floor
@@ -80,6 +87,22 @@ private const val MeshStride = MeshSteps + 1
 // A tinted white bitmap lets Canvas interpolate the vertex colors on API 26–28 as well.
 private val meshTexture by lazy {
     Bitmap.createBitmap(intArrayOf(-1, -1, -1, -1), 2, 2, Bitmap.Config.ARGB_8888)
+}
+
+/** One small frame shared by every size of the launcher widget. */
+internal fun widgetSkyBitmap(snapshot: SkySnapshot, streak: Int): Bitmap {
+    val width = 224
+    val height = 160
+    val bitmap = createBitmap(width, height)
+    val density = Density(1f)
+    val size = Size(width.toFloat(), height.toFloat())
+    val mesh = SkyMesh(snapshot.colors)
+    val atmosphere = SkyAtmosphere(snapshot.sky, snapshot.hour, streak, true, size, density)
+    CanvasDrawScope().draw(density, LayoutDirection.Ltr, Canvas(bitmap.asImageBitmap()), size) {
+        mesh.draw(this, null)
+        atmosphere.draw(this, 0.0, paused = true)
+    }
+    return bitmap
 }
 
 private class SkyMesh(colors: List<Color>) {

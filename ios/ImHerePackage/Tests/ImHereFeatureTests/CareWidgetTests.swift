@@ -158,6 +158,9 @@ struct HomeWidgetContentTests {
         for boundary in [date(11), date(11, 5), date(11, 9, 30), date(11, 10), date(11, 16), date(11, 18, 45)] {
             #expect(dates.contains(boundary))
         }
+        #expect(dates.contains(date(11, 5, 23)))
+        let fixed = HomeWidgetContent.timelineDates(data: data, now: now, calendar: calendar, skyMode: .night)
+        #expect(!fixed.contains(date(11, 5, 23)))
         let morning = HomeWidgetContent.timelineDates(data: data, now: date(10, 8), calendar: calendar)
         #expect(morning.contains(date(10, 9, 30)))
         #expect(morning.contains(date(10, 18, 45)))

@@ -83,6 +83,20 @@ class ReminderAndWidgetTest {
     }
 
     @Test
+    fun `widget progress measures the actual shift and clamps outside it`() {
+        fun progress(data: AttendanceData, time: String) =
+            HomeWidgetContent.make(data, at(day, time), zone, Sky.Day, emptySet()).workProgress
+
+        assertNull(progress(settings, "12:00"))
+        assertEquals(0f, progress(checkedIn, "09:02"))
+        assertEquals(0.5f, progress(checkedIn, "13:31"))
+        assertEquals(1f, progress(checkedIn, "18:30"))
+        assertEquals(1f, progress(checkedOut, "18:20"))
+        val lateArrival = checkedIn.copy(checkins = mapOf(day to arrival.copy(time = at(day, "18:03"))))
+        assertEquals(1f, progress(lateArrival, "18:10"))
+    }
+
+    @Test
     fun `widget uses shared care and respects dismissal before start`() {
         val earlier = "2026-12-09"
         val yesterday = "2026-12-10"

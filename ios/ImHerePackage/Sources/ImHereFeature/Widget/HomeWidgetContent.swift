@@ -62,18 +62,20 @@ struct HomeWidgetContent: Equatable, Sendable {
         }
     }
 
-    static func timelineDates(data: AttendanceData, now: Date, calendar: Calendar) -> [Date] {
+    static func timelineDates(data: AttendanceData, now: Date, calendar: Calendar, skyMode: Sky.Mode = .auto) -> [Date] {
         let end = now.addingTimeInterval(24 * 3600)
         let nextHour = calendar.dateInterval(of: .hour, for: now)?.end ?? now.addingTimeInterval(3600)
         let hours = (0..<24).map { nextHour.addingTimeInterval(Double($0) * 3600) }
         let today = calendar.startOfDay(for: now)
         let tomorrow = calendar.dateInterval(of: .day, for: now)?.end
         var dates = Set(hours)
+        let workTimes = [(data.workStartHour, data.workStartMinute), (data.workEndHour, data.workEndMinute)]
+        let eventTimes = workTimes + (skyMode == .auto ? Sky.settledTransitionTimes : [])
 
         // Dùng lịch địa phương để vẫn đúng khi ngày đổi giờ mùa hè không dài 24 giờ.
         for day in [today, tomorrow].compactMap({ $0 }) {
             dates.insert(day)
-            for (hour, minute) in [(data.workStartHour, data.workStartMinute), (data.workEndHour, data.workEndMinute)] {
+            for (hour, minute) in eventTimes {
                 if let date = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day),
                    calendar.isDate(date, inSameDayAs: day) {
                     dates.insert(date)

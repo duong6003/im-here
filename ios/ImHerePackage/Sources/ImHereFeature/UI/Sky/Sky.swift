@@ -106,6 +106,13 @@ enum Sky: Hashable, Sendable {
     /// Cửa sổ trộn 45 phút quanh mỗi mốc (±22.5 phút).
     static let blendWindowMinutes: Double = 45
 
+    static var settledTransitionTimes: [(hour: Int, minute: Int)] {
+        transitions.map {
+            let settled = Int(Double($0.boundaryMinute) + (blendWindowMinutes / 2).rounded(.up))
+            return (settled / 60, settled % 60)
+        }
+    }
+
     /// 9 bộ màu RGB (0…1) trộn mượt giữa hai khung quanh mốc chuyển giờ; ngoài cửa sổ trả đúng khung hiện hành.
     static func blendedRGB(at date: Date, calendar: Calendar = .current) -> [(red: Double, green: Double, blue: Double)] {
         let parts = calendar.dateComponents([.hour, .minute], from: date)

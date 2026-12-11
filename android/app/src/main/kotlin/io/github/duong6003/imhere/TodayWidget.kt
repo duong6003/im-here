@@ -6,21 +6,14 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.Shader
 import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.createBitmap
 import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
@@ -30,6 +23,7 @@ import androidx.glance.LocalSize
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.LinearProgressIndicator
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.appWidgetBackground
@@ -55,17 +49,19 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import io.github.duong6003.imhere.core.AttendanceData
 import io.github.duong6003.imhere.core.CarePrompt
+import io.github.duong6003.imhere.core.StreakFlameState
 import io.github.duong6003.imhere.core.StreakRules
 import io.github.duong6003.imhere.ui.Companion
 import io.github.duong6003.imhere.ui.Sky
-import io.github.duong6003.imhere.ui.SkySnapshot
 import io.github.duong6003.imhere.ui.companionBitmap
+import io.github.duong6003.imhere.ui.widgetSkyBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
+import kotlin.math.roundToInt
 
 internal const val UPDATE_WIDGET = "io.github.duong6003.imhere.UPDATE_WIDGET"
 
@@ -89,10 +85,12 @@ class TodayWidget : GlanceAppWidget() {
 }
 
 internal data class TodayWidgetState(
-    val snapshot: SkySnapshot,
-    val companion: Companion,
+    val sky: Sky,
     val home: HomeWidgetContent,
     val streak: Int,
+    val flame: StreakFlameState,
+    val background: Bitmap,
+    val mascot: Bitmap?,
 )
 
 internal suspend fun loadTodayWidgetState(app: ImHereApplication) = withContext(Dispatchers.IO) {
@@ -100,12 +98,16 @@ internal suspend fun loadTodayWidgetState(app: ImHereApplication) = withContext(
     val zone = ZoneId.systemDefault()
     val data = runCatching { app.attendanceStore.read() }.getOrElse { AttendanceData() }
     val visual = VisualPreferences.load(app.visualPreferences)
-    val sky = Sky.resolve(visual.sky, now.atZone(zone).toLocalTime())
+    val snapshot = Sky.resolve(visual.sky, now.atZone(zone).toLocalTime())
     val dismissed = CarePrompt.dismissedKeys(app.visualPreferences.getString(CARE_DISMISSED_KEY, "").orEmpty())
     scheduleWidgetRefresh(app, HomeWidgetContent.nextUpdate(data, now, zone))
+    val streak = StreakRules.streak(data, now, zone)
+    val home = HomeWidgetContent.make(data, now, zone, snapshot.sky, dismissed)
+    val mascot = visual.companion.takeUnless { it == Companion.Off }?.let {
+        companionBitmap(it, snapshot.sky, home.mood, app.resources.displayMetrics.density)
+    }
     TodayWidgetState(
-        sky, visual.companion, HomeWidgetContent.make(data, now, zone, sky.sky, dismissed),
-        StreakRules.streak(data, now, zone),
+        snapshot.sky, home, streak, StreakRules.flameState(data, now, zone), widgetSkyBitmap(snapshot, streak), mascot,
     )
 }
 
@@ -128,52 +130,88 @@ private fun scheduleWidgetRefresh(context: Context, time: Instant) {
 
 @Composable
 private fun TodayWidgetLayout(context: Context, state: TodayWidgetState) {
-    val (snapshot, companion, home, streak) = state
-    val sky = snapshot.sky
-    val compact = LocalSize.current.height < 138.dp || LocalSize.current.width < 128.dp
+    val home = state.home
+    val size = LocalSize.current
+    val wide = size.width >= 225.dp
+    val compact = size.height < 138.dp || size.width < 128.dp
     val camera = home.destination != HomeWidgetContent.Destination.Today
     val destination = if (camera) AppDestination.Capture else AppDestination.Today
-    val gradient = remember(snapshot.colors) { ImageProvider(gradientBitmap(snapshot)) }
-    val density = context.resources.displayMetrics.density
-    val mascot = remember(companion, sky, home.mood, density) {
-        if (companion == Companion.Off) null else ImageProvider(companionBitmap(companion, sky, home.mood, density))
+    val spoken = buildString {
+        append("Chuỗi ${state.streak} ngày. ${home.headline}. ${home.detail}.")
+        home.workProgress?.let { append(" Tiến độ ca làm ${(it * 100).roundToInt()} phần trăm.") }
+        append(" ${home.destination.hint}")
     }
+    val surface = GlanceModifier.fillMaxSize().appWidgetBackground().cornerRadius(24.dp)
+        .background(ImageProvider(state.background), ContentScale.FillBounds)
+        .clickable(actionStartActivity(destination.intent(context)))
+        .semantics { contentDescription = spoken }
+        .padding(if (compact) 10.dp else 14.dp)
 
-    Column(
-        GlanceModifier.fillMaxSize().appWidgetBackground().cornerRadius(24.dp)
-            .background(gradient, ContentScale.FillBounds)
-            .clickable(actionStartActivity(destination.intent(context)))
-            .semantics { contentDescription = "Chuỗi $streak ngày. ${home.headline}. ${home.detail}. ${home.destination.hint}" }
-            .padding(if (compact) 10.dp else 14.dp),
-    ) {
-        Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                WidgetIcon(R.drawable.ic_flame, if (streak == 0) sky.accent.copy(alpha = .45f) else sky.accent, 18.dp)
-                Spacer(GlanceModifier.width(4.dp))
-                Text(streak.toString(), style = TextStyle(ColorProvider(sky.ink), fontSize = 17.sp, fontWeight = FontWeight.Bold))
+    if (wide) {
+        Row(surface, verticalAlignment = Alignment.CenterVertically) {
+            Column(GlanceModifier.defaultWeight()) {
+                WidgetStreak(state, wide = true)
+                Spacer(GlanceModifier.height(8.dp))
+                WidgetMessage(state, compact, wide = true)
+            }
+            Spacer(GlanceModifier.width(10.dp))
+            Column(GlanceModifier.width(76.dp).cornerRadius(20.dp).background(state.sky.softCardSurface).padding(9.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                WidgetCompanion(state, 50.dp)
+                home.workProgress?.let {
+                    Spacer(GlanceModifier.height(5.dp))
+                    WidgetProgress(state.sky, it)
+                }
+            }
+        }
+    } else {
+        Column(surface) {
+            Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                WidgetStreak(state, wide = false)
+                Spacer(GlanceModifier.defaultWeight())
+                WidgetCompanion(state, if (compact) 32.dp else 42.dp)
             }
             Spacer(GlanceModifier.defaultWeight())
-            if (mascot != null) Image(mascot, null, GlanceModifier.size(if (compact) 32.dp else 44.dp))
-            else WidgetIcon(
-                if (home.isRestDay) R.drawable.ic_moon else when (sky) {
-                    Sky.Dawn -> R.drawable.ic_sky_dawn
-                    Sky.Day -> R.drawable.ic_today
-                    Sky.Dusk -> R.drawable.ic_sky_dusk
-                    Sky.Night -> R.drawable.ic_sky_night
-                }, sky.inkSecondary, 22.dp,
-            )
+            Spacer(GlanceModifier.height(3.dp))
+            WidgetMessage(state, compact, wide = false)
+            home.workProgress?.let {
+                Spacer(GlanceModifier.height(5.dp))
+                WidgetProgress(state.sky, it)
+            }
         }
-        Spacer(GlanceModifier.defaultWeight())
-        Spacer(GlanceModifier.height(4.dp))
-        Text(home.headline, maxLines = 1,
-            style = TextStyle(ColorProvider(sky.ink), fontSize = if (compact) 16.sp else 20.sp, fontWeight = FontWeight.Bold))
+    }
+}
+
+@Composable
+private fun WidgetStreak(state: TodayWidgetState, wide: Boolean) {
+    val flame = when (state.flame) {
+        StreakFlameState.Empty -> R.drawable.ic_flame_empty
+        is StreakFlameState.Half -> R.drawable.ic_flame_half
+        StreakFlameState.Full -> R.drawable.ic_flame
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        WidgetIcon(flame, if (state.streak == 0) state.sky.inkSecondary else state.sky.accent, 19.dp)
+        Spacer(GlanceModifier.width(4.dp))
+        Text(if (wide) "${state.streak} ngày" else state.streak.toString(),
+            style = TextStyle(ColorProvider(state.sky.ink), fontSize = 17.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+    }
+}
+
+@Composable
+private fun WidgetMessage(state: TodayWidgetState, compact: Boolean, wide: Boolean) {
+    val (sky, home) = state
+    val camera = home.destination != HomeWidgetContent.Destination.Today
+    Column {
+        Text(home.headline, maxLines = 1, style = TextStyle(ColorProvider(sky.ink),
+            fontSize = if (wide) 23.sp else if (compact) 16.sp else 20.sp, fontWeight = FontWeight.Bold))
         Spacer(GlanceModifier.height(2.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (camera) {
                 WidgetIcon(R.drawable.ic_camera, sky.accentText, 12.dp)
                 Spacer(GlanceModifier.width(4.dp))
             }
-            Text(home.detail, maxLines = 2, style = TextStyle(
+            Text(home.detail, maxLines = if (compact && !wide && home.workProgress != null) 1 else 2, style = TextStyle(
                 ColorProvider(if (camera) sky.accentText else sky.inkSecondary),
                 fontSize = if (compact) 12.sp else 13.sp, fontWeight = FontWeight.Medium,
             ))
@@ -182,16 +220,25 @@ private fun TodayWidgetLayout(context: Context, state: TodayWidgetState) {
 }
 
 @Composable
-private fun WidgetIcon(id: Int, tint: Color, size: Dp) {
-    Image(ImageProvider(id), null, GlanceModifier.size(size), colorFilter = ColorFilter.tint(ColorProvider(tint)))
+private fun WidgetCompanion(state: TodayWidgetState, size: Dp) {
+    if (state.mascot != null) Image(ImageProvider(state.mascot), null, GlanceModifier.size(size))
+    else WidgetIcon(
+        if (state.home.isRestDay) R.drawable.ic_moon else when (state.sky) {
+            Sky.Dawn -> R.drawable.ic_sky_dawn
+            Sky.Day -> R.drawable.ic_today
+            Sky.Dusk -> R.drawable.ic_sky_dusk
+            Sky.Night -> R.drawable.ic_sky_night
+        }, state.sky.inkSecondary, size * .68f,
+    )
 }
 
-private fun gradientBitmap(snapshot: SkySnapshot): Bitmap {
-    val height = 192
-    val colors = intArrayOf(snapshot.colors[1].toArgb(), snapshot.colors[4].toArgb(), snapshot.colors[7].toArgb())
-    return createBitmap(2, height).apply {
-        Canvas(this).drawPaint(Paint().apply {
-            shader = LinearGradient(0f, 0f, 0f, height.toFloat(), colors, null, Shader.TileMode.CLAMP)
-        })
-    }
+@Composable
+private fun WidgetProgress(sky: Sky, progress: Float) {
+    LinearProgressIndicator(progress, GlanceModifier.fillMaxWidth().height(4.dp),
+        color = ColorProvider(sky.accentText), backgroundColor = ColorProvider(sky.track))
+}
+
+@Composable
+private fun WidgetIcon(id: Int, tint: Color, size: Dp) {
+    Image(ImageProvider(id), null, GlanceModifier.size(size), colorFilter = ColorFilter.tint(ColorProvider(tint)))
 }

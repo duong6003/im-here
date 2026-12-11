@@ -81,12 +81,15 @@ struct WidgetSnapshotTests {
         #expect(snapshot.streak == 2)
         #expect(snapshot.workingSince == date(9, 8, 44))
         #expect(snapshot.workEnd == date(9, 18))
+        #expect(snapshot.workInterval == date(9, 8, 44)...date(9, 18))
+        #expect(snapshot.flame == .half(.missingOut, isToday: true))
     }
 
     @Test func checkedOutShowsBothTimes() {
         let snapshot = WidgetSnapshot.make(data: data(checkIns: [(9, 8, 44, (17, 46))]), now: date(9, 18), calendar: calendar)
         #expect(snapshot.headline == "Đã ra về")
         #expect(snapshot.workingSince == nil)
+        #expect(snapshot.workInterval == nil)
         #expect(snapshot.lockDetail == "8:44 → 17:46")
     }
 }

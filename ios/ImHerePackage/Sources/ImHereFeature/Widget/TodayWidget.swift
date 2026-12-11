@@ -30,39 +30,46 @@ struct WidgetSnapshot: Equatable, Sendable {
     let streak: Int
     /// Hôm nay đã có mặt (đã vào hoặc đã ra về).
     let isDoneToday: Bool
+    var flame: StreakFlameState = .empty
     /// Giờ vào khi đang làm (chưa ra về): vòng tròn màn hình khoá chạy từ đây tới `workEnd`.
     var workingSince: Date? = nil
     var workEnd: Date? = nil
     /// Dòng 2 của widget chữ nhật trên màn hình khoá (sau chuỗi ngày).
     var lockDetail: String? = nil
 
+    var workInterval: ClosedRange<Date>? {
+        guard let workingSince, let workEnd, workingSince < workEnd else { return nil }
+        return workingSince...workEnd
+    }
+
     static func make(data: AttendanceData, now: Date, calendar: Calendar) -> WidgetSnapshot {
         let state = TodayState.make(data: data, now: now, calendar: calendar)
         let streak = StreakRules.streak(data, today: now, calendar: calendar)
+        let flame = StreakRules.flameState(data, today: now, calendar: calendar)
         let checkIn = data.checkins[calendar.dayKey(for: now)]
         switch state.kind {
         case .checkedOut:
             let arrival = checkIn?.arrivalTime.map { DayText.clock($0, calendar: calendar) } ?? ""
             let leave = checkIn?.checkOut.map { DayText.clock($0.time, calendar: calendar) } ?? ""
             let span = "\(arrival) → \(leave)"
-            return WidgetSnapshot(headline: "Đã ra về", streak: streak, isDoneToday: true, lockDetail: span)
+            return WidgetSnapshot(headline: "Đã ra về", streak: streak, isDoneToday: true, flame: flame, lockDetail: span)
         case .checkedIn:
             let workEnd = calendar.date(bySettingHour: data.workEndHour, minute: data.workEndMinute, second: 0, of: now)
             return WidgetSnapshot(
-                headline: "Vào \(state.bigDisplay)", streak: streak, isDoneToday: true,
+                headline: "Vào \(state.bigDisplay)", streak: streak, isDoneToday: true, flame: flame,
                 workingSince: checkIn?.arrivalTime, workEnd: workEnd
             )
         case .off:
-            return WidgetSnapshot(headline: "Hôm nay nghỉ", streak: streak, isDoneToday: false)
+            return WidgetSnapshot(headline: "Hôm nay nghỉ", streak: streak, isDoneToday: false, flame: flame)
         case .notWorkDay:
-            return WidgetSnapshot(headline: "Ngày nghỉ", streak: streak, isDoneToday: false)
+            return WidgetSnapshot(headline: "Ngày nghỉ", streak: streak, isDoneToday: false, flame: flame)
         case .beforeStart, .late, .firstDay:
-            return WidgetSnapshot(headline: "Chưa có mặt", streak: streak, isDoneToday: false)
+            return WidgetSnapshot(headline: "Chưa có mặt", streak: streak, isDoneToday: false, flame: flame)
         }
     }
 
     static let preview = WidgetSnapshot(
-        headline: "Vào 8:44", streak: 5, isDoneToday: true,
+        headline: "Vào 8:44", streak: 5, isDoneToday: true, flame: .half(.missingOut, isToday: true),
         workingSince: Calendar.current.date(bySettingHour: 8, minute: 44, second: 0, of: .now),
         workEnd: Calendar.current.date(bySettingHour: 18, minute: 0, second: 0, of: .now)
     )
@@ -96,9 +103,10 @@ struct TodayTimelineProvider: TimelineProvider {
     func getTimeline(in context: Context, completion: @escaping (Timeline<TodayWidgetEntry>) -> Void) {
         let calendar = Calendar.current
         let data = SharedStorage.loadData()
-        let dates = HomeWidgetContent.timelineDates(data: data, now: .now, calendar: calendar)
         let makeEntry = entryBuilder(data: data, calendar: calendar)
-        completion(Timeline(entries: dates.map(makeEntry), policy: .atEnd))
+        let first = makeEntry(.now)
+        let dates = HomeWidgetContent.timelineDates(data: data, now: first.date, calendar: calendar, skyMode: first.skyMode)
+        completion(Timeline(entries: [first] + dates.dropFirst().map(makeEntry), policy: .atEnd))
     }
 
     private func entryBuilder(data: AttendanceData, calendar: Calendar) -> (Date) -> TodayWidgetEntry {
@@ -122,14 +130,21 @@ struct TodayTimelineProvider: TimelineProvider {
 
 struct TodayWidgetView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetRenderingMode) private var renderingMode
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isLuminanceReduced) private var luminanceReduced
     let entry: TodayWidgetEntry
 
     private var snapshot: WidgetSnapshot { entry.snapshot }
-    private var sky: Sky { Sky.forHour(Calendar.current.component(.hour, from: entry.date)) }
+    private var home: HomeWidgetContent { entry.home }
+    private var sky: Sky { Sky.current(mode: entry.skyMode, at: entry.date) }
+    private var animates: Bool { !reduceMotion && !luminanceReduced }
 
     var body: some View {
         content
-            .widgetURL(family == .systemSmall && entry.home.destination == .today ? TodayWidget.todayURL : TodayWidget.captureURL)
+            .environment(\.sky, sky)
+            .widgetURL((family == .systemSmall || family == .systemMedium) && home.destination == .today
+                ? TodayWidget.todayURL : TodayWidget.captureURL)
     }
 
     @ViewBuilder
@@ -138,68 +153,123 @@ struct TodayWidgetView: View {
         case .accessoryCircular: circular
         case .accessoryRectangular: rectangular
         case .accessoryInline: inline
-        default: small
+        default: homeWidget(wide: family == .systemMedium)
         }
     }
 
-    private var small: some View {
-        let sky = Sky.current(mode: entry.skyMode, at: entry.date)
-        let home = entry.home
-        return VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .top, spacing: 4) {
-                Image(systemName: "flame.fill")
-                    .foregroundStyle(sky.accent.opacity(snapshot.streak == 0 ? 0.45 : 1))
-                Text("\(snapshot.streak)")
-                    .font(.system(.headline, design: .rounded, weight: .bold).monospacedDigit())
+    private func homeWidget(wide: Bool) -> some View {
+        HStack(spacing: wide ? 18 : 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .top, spacing: 4) {
+                    streakLabel(wide: wide)
+                    Spacer(minLength: 0)
+                    if !wide { companion(size: 38) }
+                }
+                Spacer(minLength: 2)
+                Text(home.headline)
+                    .font(wide ? .title2 : .title3)
+                    .fontWeight(.bold)
+                    .fontDesign(.rounded)
                     .foregroundStyle(sky.ink)
-                Spacer(minLength: 0)
-                if entry.companion.isVisible {
-                    CompanionView(sky: sky, mood: home.mood, size: 44, kind: entry.companion, isStatic: true)
-                } else {
-                    Image(systemName: home.isRestDay ? "moon.zzz.fill" : sky.symbolName)
-                        .font(.system(size: 22))
-                        .foregroundStyle(sky.inkSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .contentTransition(.opacity)
+                detailLabel
+                if !wide && snapshot.isDoneToday && !home.isRestDay {
+                    workProgress
+                        .progressViewStyle(.linear)
+                        .labelsHidden()
                         .accessibilityHidden(true)
                 }
             }
-            Spacer(minLength: 4)
-            Text(home.headline)
-                .font(.title3)
-                .fontWeight(.bold)
-                .fontDesign(.rounded)
-                .foregroundStyle(sky.ink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            if home.destination != .today {
-                Label(home.detail, systemImage: "camera.fill")
-                    .font(.footnote)
-                    .fontWeight(.semibold)
-                    .fontDesign(.rounded)
-                    .foregroundStyle(sky.accentText)
-                    .lineLimit(2)
-            } else {
-                Text(home.detail)
-                    .font(.footnote)
-                    .fontWeight(.medium)
-                    .fontDesign(.rounded)
-                    .foregroundStyle(sky.inkSecondary)
-                    .lineLimit(2)
+            if wide {
+                VStack(spacing: 7) {
+                    companion(size: 52)
+                    if snapshot.isDoneToday && !home.isRestDay {
+                        workProgress.progressViewStyle(.linear).labelsHidden()
+                    }
+                }
+                .frame(width: 72)
+                .padding(11)
+                .background(sky.ink.opacity(0.07), in: .rect(cornerRadius: 21))
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .animation(animates ? .easeInOut(duration: 0.36) : nil, value: home)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Chuỗi \(snapshot.streak) ngày. \(home.headline). \(home.detail)")
         .accessibilityHint(home.accessibilityHint)
-        .containerBackground(for: .widget) {
-            let colors = Sky.colors(mode: entry.skyMode, at: entry.date)
-            LinearGradient(colors: [colors[1], colors[4], colors[7]], startPoint: .top, endPoint: .bottom)
+        .containerBackground(for: .widget) { widgetSky }
+    }
+
+    private func streakLabel(wide: Bool) -> some View {
+        HStack(spacing: 4) {
+            let bounce = snapshot.streak * 2 + (snapshot.flame == .full ? 1 : 0)
+            StreakFlame(state: snapshot.flame, bounceCount: animates ? bounce : 0)
+                .widgetAccentable()
+                .animation(animates ? .spring(duration: 0.44, bounce: 0.18) : nil, value: snapshot.flame)
+            Text(wide ? "\(snapshot.streak) ngày" : "\(snapshot.streak)")
+                .font(.system(.headline, design: .rounded, weight: .bold).monospacedDigit())
+                .foregroundStyle(sky.ink)
+                .contentTransition(animates ? .numericText(value: Double(snapshot.streak)) : .opacity)
+                .animation(animates ? .spring(duration: 0.38) : nil, value: snapshot.streak)
+                .lineLimit(1)
         }
+    }
+
+    private var detailLabel: some View {
+        Label {
+            Text(home.detail)
+        } icon: {
+            if home.destination != .today { Image(systemName: "camera.fill").widgetAccentable() }
+        }
+        .labelStyle(.titleAndIcon)
+        .font(.system(.footnote, design: .rounded, weight: home.destination == .today ? .medium : .semibold))
+        .foregroundStyle(home.destination == .today ? sky.inkSecondary : sky.accentText)
+        .lineLimit(2)
+    }
+
+    @ViewBuilder private func companion(size: CGFloat) -> some View {
+        if entry.companion.isVisible && renderingMode == .fullColor {
+            CompanionView(sky: sky, mood: home.mood, size: size, kind: entry.companion, isStatic: true)
+                .id(home.mood)
+                .transition(.opacity)
+        } else {
+            Image(systemName: home.isRestDay ? "moon.zzz.fill" : sky.symbolName)
+                .font(.system(size: size * 0.55))
+                .foregroundStyle(sky.inkSecondary)
+                .widgetAccentable()
+        }
+    }
+
+    private var widgetSky: some View {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: entry.date)
+        let hour = entry.skyMode.fixed?.representativeHour ?? (Double(parts.hour ?? 0) + Double(parts.minute ?? 0) / 60)
+        let colors = Sky.colors(mode: entry.skyMode, at: entry.date)
+        return ZStack {
+            SkyMesh(colors: colors)
+            SkyAtmosphereLayer(sky: sky, hourFloat: hour, streak: snapshot.streak, paused: true, showsCelestialShowcase: true)
+        }
+        .animation(animates ? .easeInOut(duration: 0.65) : nil, value: sky)
+    }
+
+    private var workProgress: some View {
+        Group {
+            if let interval = snapshot.workInterval {
+                ProgressView(timerInterval: interval, countsDown: false) { EmptyView() } currentValueLabel: { EmptyView() }
+            } else {
+                ProgressView(value: snapshot.isDoneToday ? 1 : 0) { EmptyView() }
+            }
+        }
+        .tint(sky.accentText)
+        .widgetAccentable()
     }
 
     /// Vòng tròn: trống khi chưa có mặt, tự chạy từ giờ vào tới giờ tan, đầy khi đã ra về. Chuỗi ngày ở giữa.
     private var circular: some View {
         Group {
-            if let start = snapshot.workingSince, let end = snapshot.workEnd, end > start {
-                ProgressView(timerInterval: start...end, countsDown: false) {
+            if let interval = snapshot.workInterval {
+                ProgressView(timerInterval: interval, countsDown: false) {
                     EmptyView()
                 } currentValueLabel: {
                     flame
@@ -222,7 +292,13 @@ struct TodayWidgetView: View {
     }
 
     private var flame: some View {
-        Image(systemName: "flame.fill").font(.system(size: 18, weight: .semibold))
+        VStack(spacing: 0) {
+            Image(systemName: snapshot.streak == 0 ? "flame" : "flame.fill")
+                .font(.system(size: 12, weight: .semibold))
+            Text("\(snapshot.streak)")
+                .font(.system(.caption2, design: .rounded, weight: .bold).monospacedDigit())
+                .contentTransition(animates ? .numericText(value: Double(snapshot.streak)) : .opacity)
+        }
     }
 
     /// Hai dòng nhỏ: chuỗi ngày; giờ vào và giờ tan (hoặc vào → ra, hoặc trạng thái hôm nay).
@@ -253,7 +329,7 @@ struct TodayWidgetView: View {
     }
 }
 
-/// Widget "Hôm nay": màn hình chính (nhỏ) và màn hình khoá (tròn, chữ nhật). Chạm để mở camera.
+/// Widget "Hôm nay": màn hình chính (nhỏ, vừa) và màn hình khoá (tròn, chữ nhật, một dòng).
 public struct TodayWidget: Widget {
     public static let kind = "TodayWidget"
     /// App nhận link này trong `onOpenURL` để mở camera có mặt / ra về.
@@ -268,6 +344,6 @@ public struct TodayWidget: Widget {
         }
         .configurationDisplayName("Hôm nay")
         .description("Đã có mặt chưa và chuỗi ngày của bạn. Chạm để chụp.")
-        .supportedFamilies([.systemSmall, .accessoryCircular, .accessoryRectangular, .accessoryInline])
+        .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular, .accessoryInline])
     }
 }
