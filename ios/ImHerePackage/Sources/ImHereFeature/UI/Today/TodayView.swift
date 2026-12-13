@@ -5,6 +5,7 @@ import UIKit
 /// Chỉ riêng màn này đọc đồng hồ theo phút (P2-23).
 struct TodayView: View {
     @Environment(AttendanceStore.self) private var store
+    @Environment(SupabaseFriendsService.self) private var friendsService
     @Environment(\.sky) private var sky
     @Environment(\.todayStart) private var todayStart
     @Environment(\.clock) private var clock
@@ -241,6 +242,35 @@ struct TodayView: View {
                 bounceCount: flameBounceCount
             )
         }
+        if !friendsService.approvedGroups.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    workspaceChip(id: nil, title: "Cá nhân")
+                    ForEach(friendsService.approvedGroups) { group in
+                        workspaceChip(id: group.id, title: group.name)
+                    }
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private func workspaceChip(id: String?, title: String) -> some View {
+        let selected = friendsService.activeWorkspaceGroupId == id
+        return Button(title) {
+            friendsService.selectWorkspaceGroup(id)
+            let schedule = friendsService.activeCompanyGroup.map {
+                ($0.workStartHour, $0.workStartMinute, $0.workEndHour, $0.workEndMinute)
+            }
+            store.switchWorkspace(groupId: id, companySchedule: schedule)
+        }
+        .font(.footnote.weight(.semibold))
+        .foregroundStyle(selected ? Sky.onPhoto : sky.ink)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(selected ? AnyShapeStyle(sky.accent) : AnyShapeStyle(.clear))
+        .clipShape(Capsule())
+        .glassPill()
     }
 
     private func footerSection(state: TodayState) -> some View {
@@ -443,6 +473,17 @@ struct TodayView: View {
 
                 fadeOutHoldBorderOnSuccess()
                 triggerCaptureCelebration()
+
+                let isVideoCapture: Bool = {
+                    if case .video = media { return true }
+                    return false
+                }()
+                let sharedURL = isVideoCapture
+                    ? store.videoURL(for: dayKey, kind: .checkIn)
+                    : store.photoURL(for: dayKey)
+                if let sharedURL {
+                    Task { await friendsService.autoShareCapture(fileURL: sharedURL, isVideo: isVideoCapture, kind: .checkIn, caption: result.caption) }
+                }
             } catch {
                 displayedStreakOverride = nil
                 displayedFlameOverride = nil
@@ -518,6 +559,17 @@ struct TodayView: View {
                 ThumbnailCache.shared.bumpRevision(dayKey: dayKey, kind: .checkOut)
                 let cacheKey = ThumbnailCache.shared.key(dayKey: dayKey, kind: .checkOut, time: captureTime, size: .card)
                 await ThumbnailCache.shared.prime(result.photo.photo.image, key: cacheKey, size: .card)
+
+                let isVideoCapture: Bool = {
+                    if case .video = media { return true }
+                    return false
+                }()
+                let sharedURL = isVideoCapture
+                    ? store.videoURL(for: dayKey, kind: .checkOut)
+                    : store.checkOutPhotoURL(for: dayKey)
+                if let sharedURL {
+                    Task { await friendsService.autoShareCapture(fileURL: sharedURL, isVideo: isVideoCapture, kind: .checkOut, caption: result.caption) }
+                }
             } catch {
                 displayedFlameOverride = nil
                 checkOutPhotoOnTop = false

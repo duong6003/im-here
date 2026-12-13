@@ -24,8 +24,10 @@ public final class AttendanceStore {
 
     public let calendar: Calendar
 
-    @ObservationIgnored private let dataURL: URL
-    @ObservationIgnored private let photosDirectory: URL
+    @ObservationIgnored private var dataURL: URL
+    @ObservationIgnored private var photosDirectory: URL
+    @ObservationIgnored private let personalDataURL: URL
+    @ObservationIgnored private let personalPhotosDirectory: URL
     @ObservationIgnored private let backupDefaults: UserDefaults?
     @ObservationIgnored private let backupArchive = AttendanceBackupArchive()
     @ObservationIgnored private var mediaRevision = 0
@@ -64,6 +66,32 @@ public final class AttendanceStore {
             photosDirectory = documents.appending(path: "checkins", directoryHint: .isDirectory)
         }
         data = Self.load(from: dataURL, fileManager: fileManager)
+        personalDataURL = dataURL
+        personalPhotosDirectory = photosDirectory
+    }
+
+    public func switchWorkspace(
+        groupId: String?,
+        companySchedule: (startHour: Int, startMinute: Int, endHour: Int, endMinute: Int)? = nil
+    ) {
+        let fileManager = FileManager.default
+        if let groupId {
+            let support = Self.userDirectory(.applicationSupportDirectory, fileManager: fileManager)
+            let dir = support.appending(path: "ImHere/workspaces/\(groupId)", directoryHint: .isDirectory)
+            dataURL = dir.appending(path: "attendance.json", directoryHint: .notDirectory)
+            photosDirectory = dir.appending(path: "checkins", directoryHint: .isDirectory)
+        } else {
+            dataURL = personalDataURL
+            photosDirectory = personalPhotosDirectory
+        }
+        var loaded = Self.load(from: dataURL, fileManager: fileManager)
+        if let companySchedule {
+            loaded.workStartHour = companySchedule.startHour
+            loaded.workStartMinute = companySchedule.startMinute
+            loaded.workEndHour = companySchedule.endHour
+            loaded.workEndMinute = companySchedule.endMinute
+        }
+        data = loaded
     }
 
     // MARK: - Truy vấn

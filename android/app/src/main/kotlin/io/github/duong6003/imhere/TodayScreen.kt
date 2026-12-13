@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -165,6 +166,9 @@ internal fun TodayScreen(
     onOpenPhoto: (DayKey, PhotoKind) -> Unit,
     onHold: () -> Unit,
     onAction: (TodayState.Action) -> Unit,
+    workspaces: List<Pair<String?, String>> = emptyList(),
+    activeWorkspaceId: String? = null,
+    onSelectWorkspace: (String?) -> Unit = {},
 ) {
     val now = minuteClock()
     val day = zone.dayKey(now)
@@ -251,6 +255,30 @@ internal fun TodayScreen(
                     StreakPill(if (showStreak) streak else previousStreak ?: streak,
                         if (showStreak) flame else previousFlame ?: flame,
                         bounce = celebration != null && showStreak)
+                }
+                if (workspaces.size > 1) {
+                    val sky = LocalSky.current
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        workspaces.forEach { (id, title) ->
+                            val selected = id == activeWorkspaceId
+                            Text(
+                                title,
+                                style = SkyText.roundedFootnote,
+                                color = if (selected) Sky.onPhoto else sky.ink,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .then(if (selected) Modifier.background(sky.accent, CircleShape) else Modifier.skyPill())
+                                    .clickable(enabled = enabled) { onSelectWorkspace(id) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 val statusOverride = if (!showStatus && before != null) {
@@ -582,7 +610,6 @@ private fun FilmPhotoStack(
             if (entry.isBackCameraOnly) RearCameraBadge(Modifier.align(Alignment.TopEnd).padding(12.dp))
         }
         if (back != null && preview) {
-            val blur = if (reduced) Modifier else Modifier.blur((12 * (1f - reveal.value.coerceIn(0f, 1f))).dp)
             Box(Modifier.matchParentSize().zIndex(if (inFront) 1f else -1f).graphicsLayer {
                 val frame = checkoutDeal(deal.value)
                 val zoom = if (reduced) 1f else 1f + .08f * (1f - reveal.value)
@@ -592,7 +619,7 @@ private fun FilmPhotoStack(
                 scaleX = frame.scale * zoom
                 scaleY = scaleX
                 alpha = reveal.value.coerceIn(0f, 1f)
-            }.clip(selfieShape).then(blur)) {
+            }.clip(selfieShape)) {
                 Image(back, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 if (inFront) {
                     label()
@@ -779,14 +806,12 @@ private fun TodayPhotoCard(
             }, label = "Hiện thẻ") {
                 if (it == EnterExitState.Visible) 1f else 0f
             }
-            val animateBlur = !reduced && (shown == CardMode.Photo && transition.targetState == EnterExitState.Visible ||
-                shown != CardMode.Photo && mode != CardMode.Photo)
-            val blur = if (animateBlur) Modifier.blur((12f * (1f - amount.value.coerceIn(0f, 1f))).dp) else Modifier
             Box(Modifier.fillMaxSize().graphicsLayer {
                 val zoom = if (!reduced && shown == CardMode.Photo) 1f + .08f * (1f - amount.value) else 1f
                 scaleX = zoom
                 scaleY = zoom
-            }.then(blur)) {
+                alpha = amount.value.coerceIn(0f, 1f)
+            }) {
                 when (shown) {
                     CardMode.Rest -> RestFrame("Hôm nay", bounce = !reduced && transition.isRunning &&
                         transition.targetState == EnterExitState.Visible)
@@ -852,42 +877,3 @@ private fun TodayPhotoCard(
 
 private enum class CardMode { Rest, Photo, Overtime, Viewfinder }
 private enum class HoldPhase { Idle, Holding, Completed }
-
-@Composable
-internal fun PhotoLabel(title: String, modifier: Modifier = Modifier, subtitle: String? = null, endTime: String? = null) {
-    Column(
-        modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))))
-            .padding(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 16.dp),
-    ) {
-        if (endTime == null) Text(title, color = Color.White, style = SkyText.roundedSubheadline)
-        else TimeRange(title, endTime, SkyText.roundedSubheadline)
-        if (subtitle != null) Text(subtitle, color = Color.White, style = SkyText.footnote)
-    }
-}
-
-@Composable
-internal fun TimeRange(start: String, end: String, style: TextStyle) {
-    Row(Modifier.clearAndSetSemantics { contentDescription = "Từ $start đến $end" },
-        horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(start, color = Sky.onPhoto, style = style)
-        Icon(painterResource(R.drawable.ic_arrow_forward), null, Modifier.size(15.dp), tint = Sky.onPhotoSecondary)
-        Text(end, color = Sky.onPhoto, style = style)
-    }
-}
-
-@Composable
-internal fun ViewfinderCorners(color: Color, inset: Dp = 22.dp, stroke: Dp = 3.dp, omitted: PiPCorner? = null) {
-    Canvas(Modifier.fillMaxSize().padding(inset)) {
-        val length = 22.dp.toPx().coerceAtMost(size.minDimension / 4)
-        val width = stroke.toPx()
-        for (horizontal in 0..1) {
-            for (vertical in 0..1) {
-                if (omitted != null && omitted.isTrailing == (horizontal == 1) && omitted.isBottom == (vertical == 1)) continue
-                val x = size.width * horizontal
-                val y = size.height * vertical
-                drawLine(color, Offset(x, y), Offset(x + length * (1 - 2 * horizontal), y), width, StrokeCap.Round)
-                drawLine(color, Offset(x, y), Offset(x, y + length * (1 - 2 * vertical)), width, StrokeCap.Round)
-            }
-        }
-    }
-}

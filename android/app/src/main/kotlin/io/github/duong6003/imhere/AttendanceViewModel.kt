@@ -41,7 +41,11 @@ internal class AttendanceViewModel(
     private val savedState: SavedStateHandle,
 ) : AndroidViewModel(application) {
     private val app = application as ImHereApplication
-    val store = app.attendanceStore
+    var store by mutableStateOf(app.attendanceStore)
+        private set
+    private val workspacePrefs = application.getSharedPreferences("friends_workspace", 0)
+    var activeWorkspaceId by mutableStateOf(workspacePrefs.getString("active_group_id", null))
+        private set
     private val drafts = File(application.filesDir, "capture-drafts")
 
     var data by mutableStateOf<AttendanceData?>(null)
@@ -61,6 +65,7 @@ internal class AttendanceViewModel(
         private set
     var mediaRevision by mutableIntStateOf(0)
         private set
+    var onCaptureSaved: ((File, Boolean, PhotoKind, String) -> Unit)? = null
 
     var capture by mutableStateOf(CaptureTarget.restore(savedState["capture"]))
         private set
@@ -107,6 +112,23 @@ internal class AttendanceViewModel(
     }
 
     init {
+        val initialId = activeWorkspaceId
+        if (initialId != null) {
+            store = AttendanceStore(File(app.filesDir, "workspaces/$initialId"))
+        }
+        load()
+    }
+
+    fun switchWorkspace(groupId: String?) {
+        if (saving || activeWorkspaceId == groupId) return
+        activeWorkspaceId = groupId
+        store = if (groupId == null) {
+            app.attendanceStore
+        } else {
+            AttendanceStore(File(app.filesDir, "workspaces/$groupId"))
+        }
+        captureFeedback = null
+        mediaRevision++
         load()
     }
 
@@ -337,7 +359,7 @@ internal class AttendanceViewModel(
         if (target != null) viewModelScope.launch(Dispatchers.IO) { deleteDraft(target) }
     }
 
-    fun usePhoto() {
+    fun usePhoto(caption: String = "") {
         val target = capture ?: return
         val file = review ?: return
         if (!checkCaptureDay(target)) return
@@ -361,6 +383,14 @@ internal class AttendanceViewModel(
             }
         }) {
             layout.corner?.let { cameraPreferences.edit().putString("pipCorner", it.name).apply() }
+            val savedFileName = buildString {
+                append(target.day)
+                if (target.kind == PhotoKind.checkOut) append("-out")
+                append(if (video == null) ".jpg" else ".mp4")
+            }
+            store.photoPath(savedFileName)?.let { savedFile ->
+                onCaptureSaved?.invoke(savedFile, video != null, target.kind, caption)
+            }
             if (target.retake) mediaRevision++ else captureFeedback = CaptureFeedback(target.day, target.kind, previous)
             closeCapture()
         }

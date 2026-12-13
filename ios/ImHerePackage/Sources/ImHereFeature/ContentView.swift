@@ -3,6 +3,7 @@ import WidgetKit
 
 public struct ContentView: View {
     @State private var store: AttendanceStore
+    @State private var friendsService = SupabaseFriendsService()
     @State private var tab: Int
     @State private var autoSky: Sky
     @State private var todayStart: Date
@@ -85,18 +86,23 @@ public struct ContentView: View {
             Tab("Hôm nay", systemImage: "sun.max.fill", value: 0) {
                 TodayView(
                     captureRequest: captureRequest,
-                    onFirstCheckIn: requestNotificationsAndReschedule
+                    onFirstCheckIn: requestNotificationsAndReschedule,
+                    onOpenSettings: { tab = 3 }
                 )
             }
-            Tab("Lịch sử", systemImage: "square.grid.3x3.fill", value: 1) {
+            Tab("Bạn bè", systemImage: "person.2.fill", value: 1) {
+                FriendsView()
+            }
+            Tab("Lịch sử", systemImage: "square.grid.3x3.fill", value: 2) {
                 HistoryView()
             }
-            Tab("Cài đặt", systemImage: "gearshape", value: 2) {
+            Tab("Cài đặt", systemImage: "gearshape", value: 3) {
                 SettingsView(onEnableReminders: requestNotificationsAndReschedule)
             }
         }
         .defaultAppStorage(settingsDefaults)
         .environment(store)
+        .environment(friendsService)
         .environment(\.sky, sky)
         .environment(\.todayStart, todayStart)
         .environment(\.clock, clock)
@@ -125,9 +131,17 @@ public struct ContentView: View {
             }
         }
         .onOpenURL { url in
+            if url.scheme?.lowercased() == "imhere" && url.host?.lowercased() == "join" {
+                tab = 1
+                Task { await friendsService.handleInviteDeepLink(url) }
+                return
+            }
             guard url == TodayWidget.captureURL || url == TodayWidget.todayURL else { return }
             tab = 0
             if url == TodayWidget.captureURL { captureRequest += 1 }
+        }
+        .onChange(of: friendsService.openFriendsTabEvent) {
+            if friendsService.openFriendsTabEvent > 0 { tab = 1 }
         }
         .onChange(of: todayStart, initial: true) {
             let recent = CarePrompt.recentDismissedKeys(in: dismissedCareDays, today: todayStart, calendar: store.calendar)

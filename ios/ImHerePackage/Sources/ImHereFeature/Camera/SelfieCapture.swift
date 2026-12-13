@@ -19,6 +19,7 @@ struct ConfirmedSelfie {
     let photo: AttendanceStore.PreparedPhoto
     let stamp: SelfieCaptureContext.Stamp
     let video: URL?
+    var caption: String = ""
 }
 
 enum SelfieCaptureCleanup {

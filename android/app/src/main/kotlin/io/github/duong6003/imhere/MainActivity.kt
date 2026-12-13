@@ -69,6 +69,8 @@ import io.github.duong6003.imhere.core.DayText
 import io.github.duong6003.imhere.core.PhotoKind
 import io.github.duong6003.imhere.core.StreakRules
 import io.github.duong6003.imhere.core.dayKey
+import io.github.duong6003.imhere.friends.FriendsScreen
+import io.github.duong6003.imhere.friends.FriendsViewModel
 import io.github.duong6003.imhere.ui.LocalSkyBackdrop
 import io.github.duong6003.imhere.ui.LocalStaticGlass
 import io.github.duong6003.imhere.ui.AppMotionScale
@@ -100,6 +102,7 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val attendance by viewModels<AttendanceViewModel>()
+    private val friendsVm by viewModels<FriendsViewModel>()
     private val app get() = application as ImHereApplication
 
     override fun onResume() {
@@ -114,6 +117,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleDestination(intent: Intent) {
+        val data = intent.data
+        if (data?.scheme == "imhere" && data.host == "join") {
+            val code = data.getQueryParameter("code").orEmpty()
+            if (code.isNotBlank()) friendsVm.handleInviteDeepLink(code)
+            return
+        }
         val destination = AppDestination.from(intent) ?: return
         app.reminders.dismiss(intent.getStringExtra(ReminderScheduler.EXTRA_TAG))
         attendance.requestDestination(destination)
@@ -124,6 +133,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) handleDestination(intent)
+        attendance.onCaptureSaved = friendsVm::autoShareCapture
         val preferences = app.visualPreferences
         val motionScale = AppMotionScale(animationScale())
         val compose = ComposeView(this)
@@ -139,6 +149,7 @@ class MainActivity : ComponentActivity() {
             }
             AttendanceApp(
                 attendance = attendance,
+                friendsVm = friendsVm,
                 motion = rememberVisualMotion(motionScale),
                 visual = visual,
                 onVisualChange = { next ->
@@ -163,6 +174,7 @@ private sealed interface AppRoute {
     data object Camera : AppRoute
     data class Detail(val day: DayKey) : AppRoute
 }
+
 
 @Composable
 private fun appTime(mode: Sky.Mode): Pair<Instant, ZoneId> {
@@ -210,6 +222,7 @@ private fun appTime(mode: Sky.Mode): Pair<Instant, ZoneId> {
 @OptIn(ExperimentalSharedTransitionApi::class)
 private fun AttendanceApp(
     attendance: AttendanceViewModel,
+    friendsVm: FriendsViewModel,
     motion: VisualMotion,
     visual: VisualPreferences,
     onVisualChange: (VisualPreferences) -> Unit,
@@ -221,6 +234,9 @@ private fun AttendanceApp(
     val store = attendance.store
     val tabState = rememberSaveableStateHolder()
     var tab by rememberSaveable { mutableStateOf(AppTab.Today) }
+    LaunchedEffect(friendsVm.openFriendsTabEvent) {
+        if (friendsVm.openFriendsTabEvent > 0) tab = AppTab.Friends
+    }
     var selectedDay by rememberSaveable { mutableStateOf<DayKey?>(null) }
     var selectedPhoto by rememberSaveable { mutableStateOf(PhotoKind.checkIn) }
     var remindersOpen by rememberSaveable { mutableStateOf(false) }
@@ -260,7 +276,16 @@ private fun AttendanceApp(
         selectedDay = day
     }
 
-    val snapshot = attendance.data
+    val companyGroup = friendsVm.activeCompanyGroup
+    val snapshot = attendance.data?.let { raw ->
+        if (companyGroup == null) raw
+        else raw.copy(
+            workStartHour = companyGroup.workStartHour,
+            workStartMinute = companyGroup.workStartMinute,
+            workEndHour = companyGroup.workEndHour,
+            workEndMinute = companyGroup.workEndMinute,
+        )
+    }
     val target = attendance.capture.takeIf { attendance.canWrite }
     val day = selectedDay
     val route = when {
@@ -394,6 +419,10 @@ private fun AttendanceApp(
                                     else -> TabPages(tab, tabState) { page ->
                                         when (page) {
                                             AppTab.Today -> Box(Modifier.padding(bottom = LocalFloatingTabSpace.current)) {
+                                                val workspaces = remember(friendsVm.approvedGroups) {
+                                                    if (friendsVm.approvedGroups.isEmpty()) emptyList()
+                                                    else listOf(null to "Cá nhân") + friendsVm.approvedGroups.map { it.id to it.name }
+                                                }
                                                 TodayScreen(
                                                     snapshot = snapshot,
                                                     zone = zone,
@@ -421,8 +450,21 @@ private fun AttendanceApp(
                                                             store.apply(action, Instant.now(), ZoneId.systemDefault())
                                                         })
                                                     },
+                                                    workspaces = workspaces,
+                                                    activeWorkspaceId = friendsVm.activeWorkspaceGroupId,
+                                                    onSelectWorkspace = { gid ->
+                                                        friendsVm.selectWorkspaceGroup(gid)
+                                                        attendance.switchWorkspace(gid)
+                                                    },
                                                 )
                                             }
+                                            AppTab.Friends -> FriendsScreen(
+                                                friendsVm = friendsVm,
+                                                now = now,
+                                                zone = zone,
+                                                defaultWorkStartHour = snapshot.workStartHour,
+                                                defaultWorkStartMinute = snapshot.workStartMinute,
+                                            )
                                             AppTab.History -> HistoryScreen(snapshot, now, zone, photoFile, visual.companion) {
                                                 if (page == tab && !transitioning) openDay(it)
                                             }
@@ -509,7 +551,7 @@ private fun AttendanceScenery(
     content: @Composable () -> Unit,
 ) {
     val skyBackdrop = rememberLayerBackdrop()
-    val staticTabContent = visibleTab == AppTab.History || visibleTab == AppTab.Settings
+    val staticTabContent = visibleTab == AppTab.History || visibleTab == AppTab.Settings || visibleTab == AppTab.Friends
     val staticGlass = staticTabContent || detailVisible || cameraVisible
     val staticSky = motion.ambientPaused || staticGlass
     val density = LocalDensity.current
@@ -528,7 +570,7 @@ private fun AttendanceScenery(
                 if (detail) {
                     Box(Modifier.matchParentSize().background(Sky.detailBackground))
                 } else {
-                    val needsBackdrop = !staticGlass || (visibleTab != null && !motion.ambientPaused)
+                    val needsBackdrop = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !staticGlass
                     val backdrop = if (needsBackdrop) Modifier.layerBackdrop(skyBackdrop) else Modifier
                     SkyBackground(skyMode, Modifier.matchParentSize().then(backdrop), streak,
                         showsCelestialShowcase = showsCelestialShowcase, paused = staticSky, time = time)
@@ -537,11 +579,9 @@ private fun AttendanceScenery(
                 if (visibleTab != null) {
                     Box(Modifier.matchParentSize().safeDrawingPadding().padding(bottom = 8.dp),
                         contentAlignment = Alignment.BottomCenter) {
-                        CompositionLocalProvider(LocalStaticGlass provides motion.ambientPaused) {
-                            FloatingTabs(visibleTab, onSelectTab, Modifier.onSizeChanged {
-                                tabHeight = with(density) { it.height.toDp() }
-                            })
-                        }
+                        FloatingTabs(visibleTab, onSelectTab, Modifier.onSizeChanged {
+                            tabHeight = with(density) { it.height.toDp() }
+                        })
                     }
                 }
             }
