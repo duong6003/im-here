@@ -528,7 +528,7 @@ private fun AttendanceScenery(
                 if (detail) {
                     Box(Modifier.matchParentSize().background(Sky.detailBackground))
                 } else {
-                    val needsBackdrop = !staticGlass || (visibleTab != null && !motion.ambientPaused)
+                    val needsBackdrop = !staticGlass
                     val backdrop = if (needsBackdrop) Modifier.layerBackdrop(skyBackdrop) else Modifier
                     SkyBackground(skyMode, Modifier.matchParentSize().then(backdrop), streak,
                         showsCelestialShowcase = showsCelestialShowcase, paused = staticSky, time = time)
@@ -537,11 +537,9 @@ private fun AttendanceScenery(
                 if (visibleTab != null) {
                     Box(Modifier.matchParentSize().safeDrawingPadding().padding(bottom = 8.dp),
                         contentAlignment = Alignment.BottomCenter) {
-                        CompositionLocalProvider(LocalStaticGlass provides motion.ambientPaused) {
-                            FloatingTabs(visibleTab, onSelectTab, Modifier.onSizeChanged {
-                                tabHeight = with(density) { it.height.toDp() }
-                            })
-                        }
+                        FloatingTabs(visibleTab, onSelectTab, Modifier.onSizeChanged {
+                            tabHeight = with(density) { it.height.toDp() }
+                        })
                     }
                 }
             }

@@ -8,7 +8,9 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -48,8 +50,15 @@ internal object Motion {
     fun reveal(reduced: Boolean): FiniteAnimationSpec<Float> =
         if (reduced) tween(250, easing = easeInOut) else spring(600, .15f)
 
-    fun <T> spring(millis: Int, bounce: Float = 0f): FiniteAnimationSpec<T> =
-        tween(millis, easing = springCurve(bounce))
+    fun <T> spring(millis: Int, bounce: Float = 0f): FiniteAnimationSpec<T> {
+        val damping = (1f - bounce * 1.15f).coerceIn(0.45f, Spring.DampingRatioNoBouncy)
+        val stiffness = when {
+            millis <= 220 -> Spring.StiffnessMedium
+            millis <= 380 -> Spring.StiffnessMediumLow
+            else -> Spring.StiffnessLow
+        }
+        return spring(dampingRatio = damping, stiffness = stiffness)
+    }
 
     fun springCurve(bounce: Float, responseRatio: Float = 1f) =
         Easing { springFraction(it, bounce, responseRatio) }

@@ -30,6 +30,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
@@ -59,13 +60,32 @@ internal val LocalMediaRevision = staticCompositionLocalOf { Any() to 0 }
 @Composable
 internal fun Modifier.skyCard(radius: Dp = 24.dp): Modifier {
     val sky = LocalSky.current
+    val rim = remember(sky.isDark) {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = if (sky.isDark) .24f else .60f),
+                Color.White.copy(alpha = if (sky.isDark) .06f else .14f),
+            ),
+        )
+    }
     return glassCard(LocalSkyBackdrop.current, radius)
-        .border(1.dp, sky.ink.copy(alpha = if (sky.isDark) .12f else .15f), RoundedCornerShape(radius))
+        .border(1.dp, rim, RoundedCornerShape(radius))
 }
 
 @Composable
-internal fun Modifier.skyPill(): Modifier = glassPill(LocalSkyBackdrop.current)
-    .border(1.dp, LocalSky.current.softCardBorder, CircleShape)
+internal fun Modifier.skyPill(): Modifier {
+    val sky = LocalSky.current
+    val rim = remember(sky.isDark) {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = if (sky.isDark) .28f else .68f),
+                Color.White.copy(alpha = if (sky.isDark) .08f else .18f),
+            ),
+        )
+    }
+    return glassPill(LocalSkyBackdrop.current)
+        .border(1.dp, rim, CircleShape)
+}
 
 @Composable
 internal fun GlassAction(
